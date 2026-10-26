@@ -18,6 +18,15 @@ export type SettingType = 'string' | 'int' | 'bool' | 'csv'
 
 export type SettingGroup = 'app' | 'smtp' | 'send' | 'org' | 'auth'
 
+/** Heading for each group on the settings screen (the type forces a new group to be named here). */
+export const SETTING_GROUP_LABELS: Record<SettingGroup, string> = {
+  app: 'Application',
+  smtp: 'SMTP & sender',
+  send: 'Sending & throttle',
+  org: 'Organisation & branding',
+  auth: 'Sign-in security',
+}
+
 export interface SettingSpec {
   type: SettingType
   /** env var consulted when the DB row is missing or blank */
@@ -293,4 +302,57 @@ export async function updateSettings(
   )
 
   invalidateSettings()
+}
+
+// ---------------------------------------------------------------------------
+// Admin settings screen / API view
+// ---------------------------------------------------------------------------
+
+export interface SettingFieldView {
+  key: SettingKey
+  type: SettingType
+  label: string
+  help?: string
+  secret: boolean
+  /** Current effective value. Always '' for a secret — it never leaves the server. */
+  value: string
+  /** Secrets only: whether a value exists, so the UI can show "saved". */
+  isSet: boolean
+}
+
+export interface SettingGroupView {
+  group: SettingGroup
+  label: string
+  fields: SettingFieldView[]
+}
+
+/**
+ * Everything the settings screen needs, grouped and ordered as declared in
+ * SETTING_SPECS, with secrets masked. This is the ONLY path settings values
+ * take to the client — the page and GET /api/settings both use it.
+ */
+export async function getSettingsView(): Promise<SettingGroupView[]> {
+  const raw = await getAllSettingsRaw()
+  const groups = new Map<SettingGroup, SettingGroupView>()
+
+  for (const key of Object.keys(SETTING_SPECS) as SettingKey[]) {
+    const spec = SETTING_SPECS[key] as SettingSpec
+    let group = groups.get(spec.group)
+    if (!group) {
+      group = { group: spec.group, label: SETTING_GROUP_LABELS[spec.group], fields: [] }
+      groups.set(spec.group, group)
+    }
+    const secret = Boolean(spec.secret)
+    group.fields.push({
+      key,
+      type: spec.type,
+      label: spec.label,
+      help: spec.help,
+      secret,
+      value: secret ? '' : raw[key],
+      isSet: secret ? raw[key] !== '' : false,
+    })
+  }
+
+  return [...groups.values()]
 }

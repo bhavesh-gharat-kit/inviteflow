@@ -15,7 +15,9 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
   // The middleware already guards these paths; this is the server-side backstop
   // so a page can never render without a user object.
-  if (!user) redirect('/login')
+  // `expired` stops the proxy bouncing a still-signed-in (but deactivated) token
+  // straight back to /dashboard, which would loop.
+  if (!user) redirect('/login?expired=1')
   if (user.forcePasswordChange) redirect('/change-password')
 
   return (

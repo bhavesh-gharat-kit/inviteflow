@@ -3,7 +3,7 @@
 Bulk email campaigns and event invitations — hackathon invites to colleges, cricket
 tournament invites to teams, webinar announcements, or a plain email blast.
 
-Full design: [docs/PLAN.md](docs/PLAN.md). **Phase 0 is complete** (see below).
+Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0 and 1 are complete** (see below).
 Per-phase build prompts: [docs/PHASE-PROMPTS.md](docs/PHASE-PROMPTS.md).
 
 This is a separate product from the Python outreach pipeline in
@@ -69,6 +69,19 @@ printing it. Sign in, change the password when prompted, then delete that file.
   and send throttles become editable in the UI without a redeploy.
 - **Pluggable storage** — [src/utils/upload](src/utils/upload), switched with one env var.
 - **Audit log** — sign-ins, failures, lockouts, password changes, account creation.
+
+## What phase 1 built
+
+- **Users** (`/users`, admin only) — search, role/status filters, pagination; create an
+  account (a temporary password is emailed), edit name/role, deactivate/reactivate, unlock,
+  reset password, delete. An admin cannot deactivate, demote or delete themselves, and the
+  last remaining admin cannot be removed — enforced server-side in `src/lib/users.ts`.
+- **Settings** (`/settings`, admin only) — rendered entirely from `SETTING_SPECS`, so a new
+  setting needs no UI change. Secrets are never sent to the client; "Send test email" under
+  SMTP proves the credentials. Changes apply immediately, no restart.
+- **Audit log** (`/audit-logs`, admin only) — filter by action, user and date range.
+- **Mailer** — [src/lib/sending/smtp.ts](src/lib/sending/smtp.ts), built from the Settings
+  layer; transport creation is separate from message building so phase 4 can reuse it.
 
 Not yet built: contacts, templates, campaigns, the send queue, tracking, events/RSVP,
 sequences. The sidebar shows these with a `P<n>` badge for the phase they arrive in.

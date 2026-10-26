@@ -274,10 +274,10 @@ subadmin there see different applications.)
 src/app
   (auth)/login · change-password                 [built]
   (dashboard)/
-      dashboard                                  [built]
+      dashboard · users · settings · audit-logs  [built]
       contacts · lists · import · templates
       campaigns/[id] · events/[id] · sequences
-      users · settings · audit-logs · reports
+      reports
   forbidden                                      [built]
   rsvp/[token]                        public, tokenized
   u/[token]                           public unsubscribe
@@ -290,8 +290,10 @@ src/app
   api/rsvp/[token]
 src/lib
   prisma.ts · auth.ts · settings.ts · rbac.ts · nav.ts   [built]
+  users.ts · audit.ts · audit-query.ts · passwords.ts    [built, phase 1]
   validation/                                            [built]
-  sending/{dispatcher,smtp,render,throttle,suppression}.ts
+  sending/smtp.ts · sending/system-emails.ts             [built, phase 1]
+  sending/{dispatcher,render,throttle,suppression}.ts
   contacts/{import,dedup,export}.ts
   events/{rsvp,ics}.ts
 src/proxy.ts                          page guard (Next 16's name for middleware) [built]
@@ -307,7 +309,7 @@ scripts/worker.ts                     VPS long-running runner
 | Phase | Scope | Est. |
 |---|---|---|
 | 0 | ~~Scaffold, Prisma + MySQL, NextAuth, layouts, Settings layer, port `utils/upload`~~ — **done** | 1 d |
-| 1 | Users, roles, middleware guards, audit log, forced password change | 2 d |
+| 1 | ~~Users, roles, middleware guards, audit log, forced password change~~ — **done** (+ Settings screen and the transactional SMTP mailer) | 2 d |
 | 2 | Contacts, lists, CSV/XLSX import with mapping + dry-run, suppression | 3 d |
 | 3 | Templates, merge-tag renderer, live preview, send-test | 2 d |
 | 4 | **Campaigns + queue + dispatcher + both runners + throttle + preview/confirm/pause** | 5 d |
@@ -354,6 +356,20 @@ exists at the end of phase 4; phase 6 is what makes it an *invitation* platform.
 Remaining `npm audit` warnings all originate in next-auth v4's own transitive
 dependencies. Moving to Auth.js v5 would clear them but diverges from the reliableverify
 pattern — a decision worth taking deliberately rather than as a side effect.
+
+## 9b. Decisions taken while building phase 1
+
+| Decision | Why |
+|---|---|
+| **`getSessionUser()` re-reads role/status from the DB** on every call | The JWT lives 8 h; trusting its role meant a demoted or deactivated admin kept their access until it expired. A deactivated user's token now resolves to "no user" immediately. The proxy still reads the JWT (edge, no Prisma), so admin pages also re-check the live role server-side. |
+| **`/login?expired=1`** is exempt from the proxy's "already signed in → dashboard" bounce | Without it, a still-signed-in but deactivated token looped between `/login` and `/dashboard`. |
+| **"Last admin" = the only ADMIN whose status is not `INACTIVE`** | A temporarily `LOCKED` admin still counts. The check runs inside a transaction holding `SELECT … FOR UPDATE` on the admin rows, so two admins demoting each other at once cannot both succeed. |
+| **Account creation never fails because of mail** | The row is created, the SMTP error is returned (`emailSent: false, emailError`) and audited as `user.credentials.failed`. Fix SMTP, then use *Reset password* to send credentials. The temp password is never returned by the API. |
+| **Settings form sends only dirty fields** | Keeps unchanged secrets out of the request, and stops an env-derived default being frozen into the DB just because the form was saved. |
+| **Secrets have no "clear" action in the UI** | A blank secret means "untouched". Blank in the DB falls back to the env var anyway; clearing a secret outright needs a DB edit. |
+| **Test email goes only to the signed-in admin's own address** | The endpoint takes no recipient, so it cannot be used to mail third parties. It uses the *saved* settings. |
+| **System email ignores `sendTestMode`** | Credentials are transactional; each send logs which path it took. Phase 4's dispatcher is where test mode diverts mail. |
+| **Delete-user exists (with the same self / last-admin guards)** | The brief names it in the rules; deactivation is still the normal path. Audit rows survive (`userId` is set null). |
 
 ## 10. Open items
 

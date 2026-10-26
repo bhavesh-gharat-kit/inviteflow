@@ -12,8 +12,9 @@
 
 import { getServerSession } from 'next-auth'
 import { NextResponse } from 'next/server'
-import { UserRole } from '@prisma/client'
+import { UserRole, UserStatus } from '@prisma/client'
 import { authOptions } from '@/lib/auth'
+import { prisma } from '@/lib/prisma'
 
 export type Permission =
   | 'contacts.read'
@@ -85,11 +86,30 @@ export interface SessionUser {
   forcePasswordChange: boolean
 }
 
-/** The signed-in user, or null. Use in server components and route handlers. */
+/**
+ * The signed-in user, or null. Use in server components and route handlers.
+ *
+ * The JWT only proves who signed in. Role, name and status are re-read from the
+ * database on every call, so an admin's demotion or deactivation takes effect
+ * on the very next request rather than when the 8-hour token expires.
+ */
 export async function getSessionUser(): Promise<SessionUser | null> {
   const session = await getServerSession(authOptions)
   if (!session?.user?.id) return null
-  return session.user as SessionUser
+
+  const fresh = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { email: true, name: true, role: true, status: true, forcePasswordChange: true },
+  })
+  if (!fresh || fresh.status === UserStatus.INACTIVE) return null
+
+  return {
+    id: session.user.id,
+    email: fresh.email,
+    name: fresh.name,
+    role: fresh.role,
+    forcePasswordChange: fresh.forcePasswordChange,
+  }
 }
 
 export type Guard =

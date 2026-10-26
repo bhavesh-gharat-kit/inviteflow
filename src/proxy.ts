@@ -16,7 +16,7 @@ export default withAuth(
     const token = req.nextauth.token
 
     // Signed in already — no reason to see the login page.
-    if (pathname === '/login' && token) {
+    if (pathname === '/login' && token && !req.nextUrl.searchParams.has('expired')) {
       return NextResponse.redirect(new URL('/dashboard', req.url))
     }
 

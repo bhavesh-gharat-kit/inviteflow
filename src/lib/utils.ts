@@ -37,3 +37,8 @@ export function getClientIp(
 export function normaliseEmail(email: string): string {
   return email.trim().toLowerCase()
 }
+
+/** First value of a Next `searchParams` entry (which may be an array). */
+export function firstParam(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value
+}

@@ -1,0 +1,126 @@
+// InviteFlow — Prisma schema
+//
+// Phase 0/1 scope: authentication, roles, settings, audit trail.
+// Contacts, templates, campaigns, the send queue, events and sequences land in
+// later phases — see docs/PLAN.md section 5 for the full intended model.
+//
+// Target: MySQL / MariaDB. Dev runs MariaDB 10.4, which has no SELECT ... SKIP
+// LOCKED, so the phase-4 queue claims rows with an atomic UPDATE ... LIMIT
+// instead. Do not introduce SKIP LOCKED anywhere.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserRole {
+  ADMIN // everything, including users + settings + SMTP
+  MANAGER // contacts, templates, campaigns, events; no settings/users
+  VIEWER // read-only + exports
+
+  @@map("user_role")
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE // disabled by an admin; cannot sign in
+  LOCKED // too many failed sign-in attempts
+
+  @@map("user_status")
+}
+
+// ============================================================================
+// USERS
+// ============================================================================
+
+model User {
+  id           String @id @default(cuid())
+  email        String @unique
+  passwordHash String @map("password_hash")
+  name         String
+
+  role   UserRole   @default(VIEWER)
+  status UserStatus @default(ACTIVE)
+
+  // Admin-created accounts start with a temporary password and must change it
+  // before they can reach any other screen.
+  forcePasswordChange Boolean @default(true) @map("force_password_change")
+
+  // Sign-in throttling. lockedUntil is the authoritative lockout check;
+  // failedAttempts only decides when to set it.
+  failedAttempts Int       @default(0) @map("failed_attempts")
+  lockedUntil    DateTime? @map("locked_until")
+  lastLoginAt    DateTime? @map("last_login_at")
+
+  // Who created this account (null for the seeded first admin).
+  createdById  String? @map("created_by_id")
+  createdBy    User?   @relation("UserCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdUsers User[]  @relation("UserCreatedBy")
+
+  auditLogs       AuditLog[]
+  updatedSettings Setting[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([status])
+  @@index([role])
+  @@map("users")
+}
+
+// ============================================================================
+// SETTINGS
+// ============================================================================
+
+// Key/value store read through the cached lib/settings.ts layer. DB values
+// override env vars, so SMTP credentials and send throttles are editable in the
+// admin UI without a redeploy.
+model Setting {
+  key   String @id
+  value String @db.Text
+
+  updatedById String? @map("updated_by_id")
+  updatedBy   User?   @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("settings")
+}
+
+// ============================================================================
+// AUDIT LOG
+// ============================================================================
+
+model AuditLog {
+  id String @id @default(cuid())
+
+  // Null for anonymous events (a failed sign-in against an unknown email).
+  userId String? @map("user_id")
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  // Dotted action name, e.g. "user.login", "campaign.send", "settings.update".
+  action String
+
+  // What was acted on, when it is a record: entity = "Campaign", entityId = id.
+  entity   String?
+  entityId String? @map("entity_id")
+
+  meta      Json?
+  ip        String?
+  userAgent String? @map("user_agent") @db.Text
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+  @@index([entity, entityId])
+  @@map("audit_logs")
+}

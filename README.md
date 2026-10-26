@@ -1,36 +1,107 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# InviteFlow
 
-## Getting Started
+Bulk email campaigns and event invitations — hackathon invites to colleges, cricket
+tournament invites to teams, webinar announcements, or a plain email blast.
 
-First, run the development server:
+Full design: [docs/PLAN.md](docs/PLAN.md). **Phase 0 is complete** (see below).
+Per-phase build prompts: [docs/PHASE-PROMPTS.md](docs/PHASE-PROMPTS.md).
+
+This is a separate product from the Python outreach pipeline in
+`/media/bhavesh/Shared/7_workstation/marketing` — that keeps handling the 7 cold-outreach
+sectors and is not affected by anything here.
+
+---
+
+## Stack
+
+Next.js 16 (App Router) · React 19 · TypeScript · Tailwind v4 · NextAuth v4 (credentials)
+· Prisma 6 · MySQL/MariaDB · nodemailer (SMTP)
+
+Deliberately mirrors `reliableverify` so conventions carry across: `(roles)`-style route
+groups, a DB-backed `Settings` layer, and the pluggable `local | s3 | mediahost` upload
+utility ported verbatim.
+
+---
+
+## Getting started
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+cp .env.example .env     # fill in DATABASE_URL + secrets
+npm run db:migrate
+npm run db:seed          # creates the first admin
+npm run dev              # http://localhost:3100
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The seed writes a one-time password to `.admin-credentials.txt` (gitignored) instead of
+printing it. Sign in, change the password when prompted, then delete that file.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+> Dev runs on **port 3100**, because 3000 on this machine belongs to the Batchly dev
+> server.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+### Scripts
 
-## Learn More
+| Command | What it does |
+|---|---|
+| `npm run dev` | Dev server on :3100 |
+| `npm run build` / `start` | Production build / serve |
+| `npm run typecheck` | `tsc --noEmit` |
+| `npm run lint` | ESLint |
+| `npm run db:migrate` | Create + apply a migration (dev) |
+| `npm run db:deploy` | Apply migrations (production) |
+| `npm run db:studio` | Prisma Studio |
+| `npm run db:seed` | Create the first admin, if none exists |
+| `npm run user:create -- --email a@b.com --name "A B" --role MANAGER` | Create an account from the CLI |
 
-To learn more about Next.js, take a look at the following resources:
+---
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## What phase 0 built
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- **Sign-in** — email + password (bcrypt), account lockout after repeated failures,
+  identical response for a wrong password and an unknown email (no user enumeration).
+- **Roles** — `ADMIN` / `MANAGER` / `VIEWER`, with the permission matrix in
+  [src/lib/rbac.ts](src/lib/rbac.ts). Enforced in `src/proxy.ts` for pages **and** in every
+  API route via `requirePermission()`. A UI-only check is not a check.
+- **Forced password change** — admin-created accounts are pinned to `/change-password`
+  until they set their own password.
+- **Settings layer** — [src/lib/settings.ts](src/lib/settings.ts). Every key is declared
+  once in `SETTING_SPECS`; values resolve **DB → env → safe default**, so SMTP credentials
+  and send throttles become editable in the UI without a redeploy.
+- **Pluggable storage** — [src/utils/upload](src/utils/upload), switched with one env var.
+- **Audit log** — sign-ins, failures, lockouts, password changes, account creation.
 
-## Deploy on Vercel
+Not yet built: contacts, templates, campaigns, the send queue, tracking, events/RSVP,
+sequences. The sidebar shows these with a `P<n>` badge for the phase they arrive in.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+---
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Architecture notes worth knowing before phase 4
+
+**The send queue must work on both a VPS and Vercel.** A 10,000-recipient campaign cannot
+be one long SMTP session inside a serverless function, so the queue lives in MySQL and
+sending is claim-based: one `dispatchChunk()` function, called either by a long-running
+`scripts/worker.ts` on a VPS (production) or by `/api/cron/dispatch` on Vercel
+(demo/staging). There is no second implementation to keep in sync.
+
+**Dev MariaDB is 10.4, which has no `SELECT ... SKIP LOCKED`.** The queue claims rows with
+an atomic `UPDATE ... LIMIT` instead. Do not introduce `SKIP LOCKED`.
+
+**SMTP gives no bounce webhooks.** Hard-bounce handling needs an IMAP poller on the
+`info@` mailbox (phase 8). Until then, bounces are manual — the main cost of SMTP-only
+delivery.
+
+**Sending defaults are conservative on purpose** (300/hour, 2000/day, 10s delay). Confirm
+the mail host's real caps before raising them; exceeding a provider limit can get the
+account throttled mid-campaign.
+
+---
+
+## Conventions
+
+- Every form uses `react-hook-form` + a `zod` schema, and the schema is **shared** between
+  the client and its API route so both enforce the same rules — see
+  [src/lib/validation/auth.ts](src/lib/validation/auth.ts).
+- Shared form/button/card styles live as classes in `globals.css`, not repeated per screen.
+- Pages whose content is entirely session-derived set `export const instant = false`,
+  opting out of Next 16's `cacheComponents` prerender pass.
+- `src/proxy.ts` is the middleware file — Next 16 renamed the convention.

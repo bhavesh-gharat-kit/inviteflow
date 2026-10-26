@@ -264,28 +264,39 @@ each step's condition against tracking + RSVP state, and enqueues the next step'
 
 ## 7. Route layout
 
+**Revised during phase 0:** one dashboard tree gated by permission, rather than the
+parallel `(roles)/admin` and `(roles)/manager` trees originally sketched. All three roles
+see the same screens with fewer buttons, so a tree per role would have meant maintaining
+two copies of every page. (reliableverify genuinely needs its four trees — a client and a
+subadmin there see different applications.)
+
 ```
 src/app
-  (auth)/login · forgot-password · change-password
-  (roles)/admin/
-      dashboard · contacts · lists · import · templates
+  (auth)/login · change-password                 [built]
+  (dashboard)/
+      dashboard                                  [built]
+      contacts · lists · import · templates
       campaigns/[id] · events/[id] · sequences
       users · settings · audit-logs · reports
-  (roles)/manager/...                 (same screens, role-gated)
+  forbidden                                      [built]
   rsvp/[token]                        public, tokenized
   u/[token]                           public unsubscribe
-  api/auth/[...nextauth]
-  api/admin/**                        CRUD, all behind requireRole()
+  api/auth/[...nextauth]                         [built]
+  api/auth/change-password                       [built]
+  api/**                              CRUD, all behind requirePermission()
   api/cron/dispatch                   sender chunk   (CRON_SECRET)
   api/cron/sequences                  follow-up pass (CRON_SECRET)
   api/t/o/[token] · api/t/c/[token]/[slug]
   api/rsvp/[token]
 src/lib
-  prisma.ts · auth.ts · settings.ts
+  prisma.ts · auth.ts · settings.ts · rbac.ts · nav.ts   [built]
+  validation/                                            [built]
   sending/{dispatcher,smtp,render,throttle,suppression}.ts
   contacts/{import,dedup,export}.ts
   events/{rsvp,ics}.ts
-src/utils/upload/                     ported from reliableverify
+src/proxy.ts                          page guard (Next 16's name for middleware) [built]
+src/utils/upload/                     ported from reliableverify                 [built]
+scripts/create-user.ts                CLI account creation                       [built]
 scripts/worker.ts                     VPS long-running runner
 ```
 
@@ -295,7 +306,7 @@ scripts/worker.ts                     VPS long-running runner
 
 | Phase | Scope | Est. |
 |---|---|---|
-| 0 | Scaffold, Prisma + MySQL, NextAuth, layouts, Settings layer, port `utils/upload` | 1 d |
+| 0 | ~~Scaffold, Prisma + MySQL, NextAuth, layouts, Settings layer, port `utils/upload`~~ — **done** | 1 d |
 | 1 | Users, roles, middleware guards, audit log, forced password change | 2 d |
 | 2 | Contacts, lists, CSV/XLSX import with mapping + dry-run, suppression | 3 d |
 | 3 | Templates, merge-tag renderer, live preview, send-test | 2 d |
@@ -304,6 +315,9 @@ scripts/worker.ts                     VPS long-running runner
 | 6 | Events, tokenized RSVP pages, form schema, responses dashboard, .ics, exports | 4 d |
 | 7 | Follow-up sequences | 2 d |
 | 8 | Reports dashboard, IMAP bounce poller, Docker Compose + Vercel deploy docs | 3 d |
+
+Ready-to-paste session prompts for each phase, with the model to use, are in
+[PHASE-PROMPTS.md](PHASE-PROMPTS.md).
 
 Phase 4 is the one that matters — everything else is CRUD around it. A usable system
 exists at the end of phase 4; phase 6 is what makes it an *invitation* platform.
@@ -325,9 +339,24 @@ exists at the end of phase 4; phase 6 is what makes it an *invitation* platform.
 
 ---
 
+## 9a. Decisions taken while building phase 0
+
+| Decision | Why |
+|---|---|
+| **Prisma pinned to 6.19.2**, not 7 or 8 | Same major as reliableverify, so the `prisma-client-js` generator and the `lib/prisma.ts` singleton pattern transfer unchanged. npm otherwise resolved `prisma@8.0.0-rc` — a release candidate, mismatched against client 7. Worth revisiting once 7 becomes the house default. |
+| **`@auth/prisma-adapter` dropped** | Credentials + JWT sessions never touch an adapter, and it pulled in `@auth/core`, which accounted for most of the install's vulnerability warnings. |
+| **Dev port 3100** | Port 3000 on this machine is the Batchly dev server. |
+| **`cacheComponents` kept on** | Session-derived pages opt out individually with `export const instant = false`, keeping the caching model available for the public RSVP and unsubscribe pages later. |
+| **`uuid` dependency removed from the ported upload code** | Node's built-in `crypto.randomUUID()` does the same job. |
+| **`btn` declared as a Tailwind `@utility`** | Tailwind v4 cannot `@apply` a class declared inside `@layer components`, which the variant classes need to do. |
+| **One dashboard tree, permission-gated** | See section 7. |
+
+Remaining `npm audit` warnings all originate in next-auth v4's own transitive
+dependencies. Moving to Auth.js v5 would clear them but diverges from the reliableverify
+pattern — a decision worth taking deliberately rather than as a side effect.
+
 ## 10. Open items
 
-- **Project name** — `inviteflow` is a placeholder.
 - **Bounce handling** — manual until phase 8's IMAP poller. If deliverability at
   10k scale matters, adding a transactional provider as a *second* driver later (the send
   layer is already an interface) would give real bounce/complaint webhooks without a

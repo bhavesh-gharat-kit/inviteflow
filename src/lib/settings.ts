@@ -1,0 +1,296 @@
+// lib/settings.ts
+//
+// Cached read layer over the `settings` key/value table.
+//
+// Resolution order for every key:   DB row (non-blank)  >  env var  >  hardcoded default
+//
+// That ordering is what lets SMTP credentials and send throttles be edited in
+// the admin UI without a redeploy, while still booting correctly on a fresh
+// database from env alone.
+//
+// Every key is declared once in SETTING_SPECS below. The admin settings screen
+// renders itself from those specs, so adding a setting means adding one entry
+// here — no form or API changes.
+
+import { prisma } from '@/lib/prisma'
+
+export type SettingType = 'string' | 'int' | 'bool' | 'csv'
+
+export type SettingGroup = 'app' | 'smtp' | 'send' | 'org' | 'auth'
+
+export interface SettingSpec {
+  type: SettingType
+  /** env var consulted when the DB row is missing or blank */
+  env?: string
+  /** last-resort default. MUST be the safe value for anything security-related. */
+  default: string
+  /** never returned to the client in full; the API masks it */
+  secret?: boolean
+  group: SettingGroup
+  label: string
+  help?: string
+}
+
+// ---------------------------------------------------------------------------
+// Declarations
+// ---------------------------------------------------------------------------
+
+export const SETTING_SPECS = {
+  // ─── App ───────────────────────────────────────────────────────────────────
+  appBaseUrl: {
+    type: 'string',
+    env: 'NEXTAUTH_URL',
+    default: 'http://localhost:3000',
+    group: 'app',
+    label: 'Public base URL',
+    help: 'Every tracking, unsubscribe and RSVP link in an outgoing email is built from this. Must be the public URL in production.',
+  },
+
+  // ─── SMTP ──────────────────────────────────────────────────────────────────
+  smtpHost: { type: 'string', env: 'SMTP_HOST', default: '', group: 'smtp', label: 'SMTP host' },
+  smtpPort: { type: 'int', env: 'SMTP_PORT', default: '587', group: 'smtp', label: 'SMTP port' },
+  smtpSecure: {
+    type: 'bool',
+    env: 'SMTP_SECURE',
+    default: 'false',
+    group: 'smtp',
+    label: 'Implicit TLS (port 465)',
+    help: 'Off means STARTTLS on port 587, which is what mail.kumarinfotech.com uses.',
+  },
+  smtpUser: { type: 'string', env: 'SMTP_USER', default: '', group: 'smtp', label: 'SMTP username' },
+  smtpPassword: {
+    type: 'string',
+    env: 'SMTP_PASSWORD',
+    default: '',
+    secret: true,
+    group: 'smtp',
+    label: 'SMTP password',
+  },
+  mailFromName: { type: 'string', env: 'MAIL_FROM_NAME', default: 'Kumarinfotech', group: 'smtp', label: 'From name' },
+  mailFromEmail: { type: 'string', env: 'MAIL_FROM_EMAIL', default: '', group: 'smtp', label: 'From email' },
+  mailReplyTo: { type: 'string', env: 'MAIL_REPLY_TO', default: '', group: 'smtp', label: 'Reply-To' },
+
+  // ─── Send safety + throttle ────────────────────────────────────────────────
+  sendTestMode: {
+    type: 'bool',
+    env: 'SEND_TEST_MODE',
+    default: 'true', // fail safe: never surprise-send to a real audience
+    group: 'send',
+    label: 'Test mode',
+    help: 'On: campaigns deliver only to the test addresses below, never the real audience.',
+  },
+  sendTestEmails: {
+    type: 'csv',
+    env: 'SEND_TEST_EMAILS',
+    default: '',
+    group: 'send',
+    label: 'Test addresses',
+  },
+  sendDelayMs: {
+    type: 'int',
+    env: 'SEND_DELAY_MS',
+    default: '10000',
+    group: 'send',
+    label: 'Delay between emails (ms)',
+  },
+  sendBatchSize: {
+    type: 'int',
+    env: 'SEND_BATCH_SIZE',
+    default: '50',
+    group: 'send',
+    label: 'Emails per SMTP connection',
+    help: 'The connection is closed and reopened after this many, to stay under provider per-session limits.',
+  },
+  sendConcurrency: {
+    type: 'int',
+    env: 'SEND_CONCURRENCY',
+    default: '1',
+    group: 'send',
+    label: 'Parallel SMTP connections',
+  },
+  sendMaxPerHour: {
+    type: 'int',
+    env: 'SEND_MAX_PER_HOUR',
+    default: '300',
+    group: 'send',
+    label: 'Max emails per hour',
+    help: 'Conservative until the mail host confirms its real cap. Exceeding it can get the account throttled mid-campaign.',
+  },
+  sendMaxPerDay: { type: 'int', env: 'SEND_MAX_PER_DAY', default: '2000', group: 'send', label: 'Max emails per day' },
+  sendQuietHours: {
+    type: 'string',
+    env: 'SEND_QUIET_HOURS',
+    default: '22-7',
+    group: 'send',
+    label: 'Quiet hours',
+    help: 'Local-time window when nothing is sent, as startHour-endHour. Blank disables.',
+  },
+  sendPerDomainPerMinute: {
+    type: 'int',
+    env: 'SEND_PER_DOMAIN_PER_MINUTE',
+    default: '12',
+    group: 'send',
+    label: 'Max per minute to one domain',
+    help: 'Protects inbox placement when a list is heavy on one provider (e.g. gmail.com).',
+  },
+
+  // ─── Organisation / email branding ─────────────────────────────────────────
+  orgName: { type: 'string', default: 'Kumarinfotech', group: 'org', label: 'Organisation name' },
+  orgAddress: {
+    type: 'string',
+    default: '',
+    group: 'org',
+    label: 'Postal address',
+    help: 'Shown in the email footer. A physical address is expected by bulk-sender guidelines.',
+  },
+  orgContactEmail: { type: 'string', default: '', group: 'org', label: 'Contact email' },
+  orgContactPhone: { type: 'string', default: '', group: 'org', label: 'Contact phone' },
+  orgLogoUrl: { type: 'string', default: '', group: 'org', label: 'Logo URL' },
+  emailFooter: { type: 'string', default: '', group: 'org', label: 'Extra footer text' },
+
+  // ─── Auth ──────────────────────────────────────────────────────────────────
+  authMaxFailedAttempts: {
+    type: 'int',
+    default: '5',
+    group: 'auth',
+    label: 'Failed sign-ins before lockout',
+  },
+  authLockoutMinutes: { type: 'int', default: '15', group: 'auth', label: 'Lockout duration (minutes)' },
+} as const satisfies Record<string, SettingSpec>
+
+export type SettingKey = keyof typeof SETTING_SPECS
+
+type ValueOf<T extends SettingType> = T extends 'int'
+  ? number
+  : T extends 'bool'
+    ? boolean
+    : T extends 'csv'
+      ? string[]
+      : string
+
+// ---------------------------------------------------------------------------
+// Cache
+// ---------------------------------------------------------------------------
+
+const TTL_MS = 60_000 // backstop refresh; writes invalidate immediately
+
+let cache: Record<string, string> | null = null
+let loadedAt = 0
+// One shared in-flight load so a burst of reads causes a single DB query
+// rather than a cache stampede.
+let inflight: Promise<Record<string, string>> | null = null
+
+async function loadFromDb(): Promise<Record<string, string>> {
+  const rows = await prisma.setting.findMany({ select: { key: true, value: true } })
+  const map: Record<string, string> = {}
+  for (const row of rows) map[row.key] = row.value
+  cache = map
+  loadedAt = Date.now()
+  return map
+}
+
+async function getMap(): Promise<Record<string, string>> {
+  if (cache && Date.now() - loadedAt < TTL_MS) return cache
+  if (inflight) return inflight
+  inflight = loadFromDb()
+    .catch((err) => {
+      // A settings read must never take the app down: fall back to env/defaults.
+      console.error('[settings] DB read failed, using env + defaults:', err)
+      return cache ?? {}
+    })
+    .finally(() => {
+      inflight = null
+    })
+  return inflight
+}
+
+/** Drop the cache. Call after any write. */
+export function invalidateSettings(): void {
+  cache = null
+  loadedAt = 0
+}
+
+// ---------------------------------------------------------------------------
+// Parsing
+// ---------------------------------------------------------------------------
+
+function parse(type: SettingType, raw: string): string | number | boolean | string[] {
+  switch (type) {
+    case 'int': {
+      const n = Number.parseInt(raw, 10)
+      return Number.isFinite(n) ? n : 0
+    }
+    case 'bool':
+      return ['1', 'true', 'yes', 'y', 'on'].includes(raw.trim().toLowerCase())
+    case 'csv':
+      return raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    default:
+      return raw
+  }
+}
+
+/** Resolve a key's raw string without touching the DB cache. */
+function resolveRaw(key: SettingKey, dbValue: string | undefined): string {
+  if (dbValue !== undefined && dbValue.trim() !== '') return dbValue
+  const spec = SETTING_SPECS[key] as SettingSpec
+  if (spec.env) {
+    const fromEnv = process.env[spec.env]
+    if (fromEnv !== undefined && fromEnv.trim() !== '') return fromEnv
+  }
+  return spec.default
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+/**
+ * Read one setting, typed by its spec.
+ *
+ *   const delay = await getSetting('sendDelayMs')   // number
+ *   const test  = await getSetting('sendTestMode')  // boolean
+ */
+export async function getSetting<K extends SettingKey>(
+  key: K
+): Promise<ValueOf<(typeof SETTING_SPECS)[K]['type']>> {
+  const map = await getMap()
+  const spec = SETTING_SPECS[key] as SettingSpec
+  return parse(spec.type, resolveRaw(key, map[key])) as ValueOf<(typeof SETTING_SPECS)[K]['type']>
+}
+
+/** Every setting as raw resolved strings — for the admin settings form. */
+export async function getAllSettingsRaw(): Promise<Record<SettingKey, string>> {
+  const map = await getMap()
+  const out = {} as Record<SettingKey, string>
+  for (const key of Object.keys(SETTING_SPECS) as SettingKey[]) {
+    out[key] = resolveRaw(key, map[key])
+  }
+  return out
+}
+
+/** Write settings and invalidate the cache. Unknown keys are rejected. */
+export async function updateSettings(
+  entries: Partial<Record<SettingKey, string>>,
+  updatedById?: string
+): Promise<void> {
+  const keys = Object.keys(entries) as SettingKey[]
+  for (const key of keys) {
+    if (!(key in SETTING_SPECS)) throw new Error(`[settings] unknown key: ${key}`)
+  }
+
+  await prisma.$transaction(
+    keys.map((key) => {
+      const value = entries[key] ?? ''
+      return prisma.setting.upsert({
+        where: { key },
+        create: { key, value, updatedById: updatedById ?? null },
+        update: { value, updatedById: updatedById ?? null },
+      })
+    })
+  )
+
+  invalidateSettings()
+}

@@ -3,7 +3,9 @@
 Bulk email campaigns and event invitations — hackathon invites to colleges, cricket
 tournament invites to teams, webinar announcements, or a plain email blast.
 
-Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0–7 are complete** (see below).
+Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0–8 are complete** (see below).
+Deploying it: [docs/RUNBOOK.md](docs/RUNBOOK.md). Before the first real send:
+[docs/DELIVERABILITY.md](docs/DELIVERABILITY.md).
 Per-phase build prompts: [docs/PHASE-PROMPTS.md](docs/PHASE-PROMPTS.md).
 
 This is a separate product from the Python outreach pipeline in
@@ -53,7 +55,8 @@ printing it. Sign in, change the password when prompted, then delete that file.
 | `npm run db:studio` | Prisma Studio |
 | `npm run db:seed` | Create the first admin, if none exists |
 | `npm run user:create -- --email a@b.com --name "A B" --role MANAGER` | Create an account from the CLI |
-| `npm run worker` | The sending runner (VPS). Long-running loop over `dispatchChunk()`; SIGTERM finishes the current message and releases the rest of its claim |
+| `npm run worker` | The sending runner (VPS). Long-running loop over `dispatchChunk()`, the follow-up evaluator and the IMAP bounce poller; SIGTERM finishes the current message and releases the rest of its claim |
+| `docker compose up -d --build` | The whole stack: Next.js, MariaDB, migrations and the worker. See [docs/RUNBOOK.md](docs/RUNBOOK.md) |
 
 ---
 
@@ -285,8 +288,114 @@ curl -X POST https://your-host/api/cron/sequences -H "x-cron-secret: $CRON_SECRE
 Decisions, the verification (including a negative control) and the known limits are in
 [docs/PLAN.md §9h](docs/PLAN.md). Re-run it with `scripts/qa/phase7-check.ts`.
 
-Not yet built: reports and bounce handling (phase 8). The sidebar shows these with a `P<n>`
-badge for the phase they arrive in.
+---
+
+## What phase 8 built
+
+Closing the loop — seeing what happened, learning which addresses are dead, and being
+deployable.
+
+### Reports (`/reports`)
+
+Campaign comparison, sends over time, open and click rates, unsubscribes, bounces, event
+response rates and send times, over 7 / 30 / 90 / 365 days. Exports to **XLSX** (one sheet
+per section) and **CSV**.
+
+The charts are hand-written inline SVG, server-rendered, no charting library — counts are
+drawn as bars, rates are written as text, and any slot with fewer than 30 sends is drawn
+pale and left unrated, because a rate off a small sample drawn as a tall bar is the
+commonest way a chart lies. The send-times histogram is captioned to say what it actually
+is: a record of when *this system* sent, shaped far more by the throttle and the quiet-hours
+window than by recipient behaviour.
+
+Two things the screen is careful about:
+
+- **"Delivered" means no bounce report arrived**, which is an absence of bad news rather
+  than confirmation. SMTP issues no delivery receipts.
+- **The bounce poller's own state is at the top of the page**, above every number it
+  affects — because a zero bounce count means three different things (nothing bounced,
+  nothing has been read, or no poller exists) and they are not interchangeable.
+
+The XLSX leads with a sheet of those caveats, so a spreadsheet forwarded to someone else
+does not arrive without them.
+
+### IMAP bounce poller
+
+The real gap in SMTP-only delivery: there are no webhooks, so the only report that an
+address is dead is the bounce the mail server mails back.
+
+- **Polls the sending mailbox** over IMAP (Settings → Bounce handling, the same pattern as
+  SMTP). Note it is the account campaigns are *sent from* — the envelope sender is what a
+  DSN comes back to.
+- **Parses** `multipart/report` with `message/delivery-status` (RFC 3464), RFC 5965 ARF
+  complaints, and the non-standard reports Exchange, qmail and sendmail send, which are
+  scraped from their text. The MIME walk is hand-written because `mailparser` silently
+  drops the `message/delivery-status` part — the one that carries the recipient and the
+  status code.
+- **Classifies conservatively.** A 5.x.x is only *hard* when it says the **address** is
+  wrong. A full mailbox (5.2.2), a message too large, a rate limit and the whole 5.7.x
+  policy subclass are all **soft** — 5.7.x means the receiver did not like *us*, and a
+  list that auto-suppresses on it deletes itself the first time a provider starts blocking
+  the sending domain. Hard bounces suppress immediately; soft bounces are counted and
+  suppress only after `bounceSoftThreshold` (default 4) inside a 14-day window. Anything
+  ambiguous is soft. An out-of-office is never a bounce.
+- **Correlates by a signed `Message-ID`** — `if1.<messageId>.<hmac>@<domain>`, set by the
+  dispatcher. Not VERP: a probe against the real mail server
+  (`scripts/qa/phase8-verp-probe.ts`) got `550 Sender verify failed` for a foreign envelope
+  sender, so VERP is not available on this host without a mail-admin change.
+- **A stranger cannot suppress an address.** The sending mailbox is public, and anyone can
+  post a forged DSN naming anyone. Only a bounce that resolves to a message this app
+  actually sent — proved by an HMAC only this app can generate — is allowed to suppress.
+  A bounce matched by email address alone is recorded, shown as *needs review*, and acted
+  on by nobody but a human.
+- **Runs from both runners**, like everything else: `npm run worker` (every
+  `BOUNCE_INTERVAL_MS`, default 5 minutes) and `/api/cron/bounces`.
+- **Surfaced** on each campaign and on `/reports`.
+
+```bash
+curl -X POST https://your-host/api/cron/bounces -H "x-cron-secret: $CRON_SECRET"
+```
+
+### Deployment
+
+- **[`Dockerfile`](Dockerfile)** — one file, four targets (`deps` → `builder` → `web` /
+  `worker` / `migrate`), so the web app and the worker can never be different builds of
+  the dispatcher they share a queue through.
+- **[`docker-compose.yml`](docker-compose.yml)** — Next.js + MariaDB + the worker, with
+  migrations as a one-shot both services wait on, and the worker supervised with
+  `restart: unless-stopped` and a 40-second stop grace period so SIGTERM can finish the
+  message in flight and release the rest of its claim.
+- **[`docs/RUNBOOK.md`](docs/RUNBOOK.md)** — env vars, migrations, the first admin, worker
+  setup under systemd or pm2, backups and restore, and a symptom-to-cause table.
+- **[`docs/DELIVERABILITY.md`](docs/DELIVERABILITY.md)** — SPF, DKIM and DMARC with the
+  commands to verify them rather than assume them, the warm-up schedule (100/day for a
+  week, then 300, then 1,000 — **do not launch 10,913 on day one**), confirming the mail
+  host's real per-hour cap, one-click unsubscribe, and always sending the plain-text part.
+- **Vercel** — `vercel.json` carries per-minute cron schedules, which **require Pro**.
+  Verified against Vercel's current documentation: Hobby cron runs **once per day** with
+  per-hour precision, which makes bulk sending there useless — one daily invocation sends
+  about five emails. On Hobby, drive `/api/cron/*` from an external pinger with the
+  `CRON_SECRET` instead, or run the VPS worker.
+
+Decisions, the full verification and the known limits are in
+[docs/PLAN.md §9i](docs/PLAN.md). Re-run the checks with:
+
+```bash
+node scripts/qa/smtp-sink.mjs 2525 /tmp/sink.log &
+npx tsx scripts/qa/phase8-check.ts            # 42 assertions, real IMAP + real dispatcher
+npx tsx scripts/qa/phase8-check.ts --live-only  # what the parser makes of the real mailbox
+```
+
+> **Honest status of the live bounce test.** Four messages went to genuinely dead addresses
+> at Google, Microsoft, Yahoo and a no-MX domain. At the time of writing the relay had not
+> yet returned a report, so **no claim is made that the parser handles those providers'
+> live output** — the bounce fixtures in `src/lib/bounces/fixtures.ts` are hand-written and
+> say so. The pipeline itself *is* verified end to end against the real IMAP server, by
+> appending reports to a folder on it and reading them back.
+>
+> **`docker compose up` has not been run**, because Docker is not installed on the machine
+> this was built on. The compose file parses, its start-order graph is right and the
+> standalone build it copies exists; the image build is unverified.
 
 ---
 

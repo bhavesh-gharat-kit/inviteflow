@@ -243,10 +243,13 @@ for that campaign). Resume picks up exactly where it stopped — nothing re-send
 - **Unsubscribe** — `/u/[token]`, one click, writes a `Suppression` row. Headers sent:
   `List-Unsubscribe` **and** `List-Unsubscribe-Post: List-Unsubscribe=One-Click`
   (Gmail/Yahoo bulk-sender requirements).
-- **Bounces** — SMTP gives no webhooks. Phase 8 adds an IMAP poller that reads the
-  `info@kumarinfotech.com` mailbox, parses DSN reports, and suppresses hard bounces.
-  Until then bounce handling is manual. This is the single biggest functional gap versus
-  using a transactional provider, and worth revisiting.
+- **Bounces** — SMTP gives no webhooks. **Built in phase 8:** an IMAP poller reads the
+  sending mailbox, parses DSN reports (and the non-standard ones), and suppresses hard
+  bounces. Two things to know: the mailbox is the account campaigns are *sent from*
+  (`info@batchly.kumarinfotech.com` on this install, not `info@kumarinfotech.com` — the
+  envelope sender is what a DSN comes back to); and only a bounce that can be *proved* to
+  be about a mail this app sent may suppress anything, because the mailbox is a public
+  address anyone can post a forged report to. See §9i.
 
 ### 6.6 Events & tokenized RSVP
 Create an event, define the response form (team name, participant count, roster file
@@ -260,7 +263,9 @@ waitlisting. Dashboard: accepted / declined / pending / no-response, exportable 
 `/api/cron/sequences` (nightly, or the worker's second loop) evaluates enrolments, checks
 each step's condition against tracking + RSVP state, and enqueues the next step's
 `Message` rows — sent by the same dispatcher. Stops on unsubscribe, RSVP, or max steps.
-"Stop on reply" needs the IMAP poller, so it lands with phase 8.
+"Stop on reply" was pencilled in for phase 8 alongside the IMAP poller and is **not
+built**: the poller reads the mailbox and deliberately walks past ordinary human mail
+without touching it, so the machinery is there but the feature is not. Still open — §10.
 
 ---
 
@@ -284,7 +289,7 @@ src/app
       campaigns/[id]/preview · campaigns/[id]/edit            [built, phase 4]
       events · events/new · events/[id] · events/[id]/edit    [built, phase 6]
       sequences · sequences/new · sequences/[id] · sequences/[id]/edit   [built, phase 7]
-      reports
+      reports                                                 [built, phase 8]
   forbidden                                      [built]
   rsvp/[token]                        public, tokenized — a route handler (GET renders,
                                       POST submits), NOT a page: see §9g  [built, phase 6]
@@ -295,6 +300,8 @@ src/app
   api/campaigns/**                    CRUD + launch/actions/progress [built, phase 4]
   api/cron/dispatch                   sender chunk   (CRON_SECRET)  [built, phase 4]
   api/cron/sequences                  follow-up pass (CRON_SECRET)  [built, phase 7]
+  api/cron/bounces                    IMAP poll      (CRON_SECRET)  [built, phase 8]
+  api/reports/export                  CSV + XLSX                    [built, phase 8]
   api/sequences/** · [id]/active · [id]/enrol · [id]/enrolments/[eid]/stop   [built, phase 7]
   api/t/o/[token] · api/t/c/[token]/[slug]               [built, phase 5]
   api/t/u/[token] · api/t/u/[token]/resubscribe          [built, phase 5 — the List-Unsubscribe POST target]
@@ -313,10 +320,15 @@ src/lib
   tracking/{tokens,links,service}.ts                      [built, phase 5]
   events/{rsvp,ics,form-schema,service,export,public-page,rate-limit}.ts   [built, phase 6]
   sequences/{decide,evaluator,service}.ts · cron-auth.ts   [built, phase 7]
+  bounces/{mime,parse,classify,message-id,poller,service}.ts   [built, phase 8]
+  reports/{service,export}.ts                              [built, phase 8]
 src/proxy.ts                          page guard (Next 16's name for middleware) [built]
 src/utils/upload/                     ported from reliableverify                 [built]
 scripts/create-user.ts                CLI account creation                       [built]
 scripts/worker.ts                     VPS long-running runner                    [built, phase 4]
+                                      (+ the bounce poll loop, phase 8)
+Dockerfile · docker-compose.yml · vercel.json                                [built, phase 8]
+docs/RUNBOOK.md · docs/DELIVERABILITY.md                                     [built, phase 8]
 ```
 
 ---
@@ -333,7 +345,7 @@ scripts/worker.ts                     VPS long-running runner                   
 | 5 | ~~Open/click tracking, unsubscribe page + one-click headers~~ — **done** (+ per-campaign engagement stats, resubscribe, preview warnings) | 2 d |
 | 6 | ~~Events, tokenized RSVP pages, form schema, responses dashboard, .ics, exports~~ — **done** (+ a no-JavaScript public page, per-token/per-IP rate limiting, manual waitlist promotion) | 4 d |
 | 7 | ~~Follow-up sequences~~ — **done** (+ stop sweeps, a hard follow-up ceiling, per-step hidden campaigns, a QA harness with a negative control) | 2 d |
-| 8 | Reports dashboard, IMAP bounce poller, Docker Compose + Vercel deploy docs | 3 d |
+| 8 | ~~Reports dashboard, IMAP bounce poller, Docker Compose + Vercel deploy docs~~ — **done** (+ a signed Message-ID for bounce correlation, a forgery-resistant suppression rule, a deployment runbook and a deliverability checklist) | 3 d |
 
 Ready-to-paste session prompts for each phase, with the model to use, are in
 [PHASE-PROMPTS.md](PHASE-PROMPTS.md).
@@ -731,11 +743,201 @@ recorded `STOPPED / RSVP`; `maxFollowUps = 1` on a 3-step sequence gave exactly 
 
 ---
 
+## 9i. Decisions taken while building phase 8
+
+The phase exists to close two gaps: nobody could see how a campaign had done, and nothing
+knew when an address had died. The second is the dangerous one — **getting a bounce
+classification backwards silently destroys a contact list** — so most of what follows is
+about refusing to act rather than about acting.
+
+### Bounce correlation: a signed Message-ID, not VERP
+
+| Decision | Why |
+|---|---|
+| **Correlation rides on a custom `Message-ID`**, `if1.<messageId>.<hmac12>@<domain>`, set by the dispatcher before the send and stored on the row. | It needs nothing from the mail server. RFC 3464 requires a DSN to return the original headers, and the servers that do not still usually quote them in the prose — `lib/bounces/parse.ts` looks in `message/rfc822-headers`, `message/rfc822`, and finally the plain text. |
+| **VERP was tested against the real server and refused.** `scripts/qa/phase8-verp-probe.ts` sent with `MAIL FROM: <bounce+probe-12345@batchly.kumarinfotech.com>` and got **`550-Verification failed … No Such User Here / 550 Sender verify failed`**. | This is evidence, not an assumption about shared hosting. VERP would be the better mechanism — the DSN is *addressed* to a unique mailbox, so nothing has to be parsed — but it needs the account to be allowed a foreign envelope sender *and* `bounce+*@domain` routed to a mailbox. The first is refused outright here; the second would be a mail-admin ticket. If that ever changes, VERP drops in beside the Message-ID: nothing downstream knows which produced the id. |
+| **The id carries an HMAC** over the message id, keyed with `TOKEN_SECRET` (falling back to `NEXTAUTH_SECRET`). | The sending mailbox is a public address. Without this, "a DSN arrived naming X" would be enough to suppress X, and the suppression list would be a stranger's write surface — 500 forged reports and the campaign list is gone. The real authority is the database lookup, which a forged id cannot satisfy; the tag means an id can also be rejected before any query is made. |
+| **The id is written before the send and reused on a retry.** | Same reasoning as the phase 5 tracking tokens: a mail that is accepted but whose `SENT` write is lost must still be correlatable, and a resend must not put a second id into circulation. |
+
+### What may suppress an address, and what may not
+
+| Match | What it proves | May suppress |
+|---|---|---|
+| `MESSAGE_ID` | the quoted Message-ID carried a valid HMAC and resolves to a row in `messages` | **yes** |
+| `HEADER_ID` | the quoted `X-InviteFlow-Message` id resolves to a `SENT` message **whose recipient is the address the report says failed** | **yes** |
+| `RECIPIENT` | only the address matched a recent send — exactly what a forger can produce | **no** |
+| `NONE` | nothing | **no** |
+
+| Decision | Why |
+|---|---|
+| **A weak match is recorded, surfaced in the UI as "needs review", and never acted on.** | Recording it means a genuine bounce from a server that quotes nothing is still visible to a human; not acting on it means a forged report is inert. `/reports` says how many there are and links to the suppression screen. |
+| **A test-mode send never suppresses, whatever the match.** | The mail went to the tester. A failure says nothing about the real contact, and suppressing the tester's own address would break the next test. |
+| **For a forwarding alias, the address *we mailed* is suppressed**, not the forwarding target the report names. | `alias@x` forwarding to a dead `target@y` bounces under `target@y`. The address on the contact list — and the one that must stop being mailed — is `alias@x`. The report's own recipient is kept in the diagnostic. |
+
+### Classification: everything ambiguous resolves to SOFT
+
+| Decision | Why |
+|---|---|
+| **Only a 5.x.x that says the *address* is wrong is HARD.** Either a recognised "no such user" phrase, or the 5.1.x subclass (excluding the generic 5.1.0). | The two mistakes are not symmetrical. A soft bounce called hard suppresses a reachable contact forever and silently; a hard bounce called soft costs a little sender reputation. |
+| **The whole 5.7.x subclass is SOFT**, along with 5.2.2 (full), 5.2.3/5.3.4 (too large), 5.3.1, 5.4.5, 5.5.3. | 5.7.x is "policy rejection" — the receiver did not like *us*. A list that auto-suppresses on 5.7.1 deletes itself the first time a provider starts blocking the sending domain, which is exactly when the addresses are still good and the sender is not. |
+| **Text beats code.** A soft phrase (full, over quota, greylisted, rate limited, blocked, spam, policy) overrides a 5.x.x. | `552 5.2.2 Mailbox full` is a full mailbox, not a dead address, whatever RFC 3463 calls permanent. |
+| **`Action: delayed` is SOFT regardless of everything else.** | The report itself says it has not given up. |
+| **Prose with no status code anywhere is never HARD.** | "The user does not exist" in a message carrying no code is not enough to delete an address over. |
+| **Soft bounces suppress only on repetition**: `bounceSoftThreshold` (default 4) inside `bounceSoftWindowDays` (default 14), counted from the `bounces` rows. Threshold floor is 2. | A threshold of 1 would make every temporary failure permanent. The window means an address that failed during one bad week is not suppressed a year later. |
+| **An out-of-office is never a bounce** — but the auto-reply check runs **after** the delivery-status check. | Postfix and Exim both put `Auto-Submitted: auto-replied` on their DSNs. Checking auto-replies first would discard the most common bounce on the internet. Found while writing the tests. |
+
+### Parsing
+
+| Decision | Why |
+|---|---|
+| **`lib/bounces/mime.ts` is hand-written, because `mailparser` silently drops `message/delivery-status`.** Verified before writing it: a real-shaped Postfix DSN parsed to one attachment, the human text, and no trace of the delivery-status block anywhere. | That block is the entire machine-readable content of a bounce — recipient, Action, Status. A parser built on mailparser alone would be guessing from prose. mailparser is still used for the one job it is good at: decoding the top-level headers. |
+| **Four branches, in order: DSN → ARF → auto-reply → scrape the text.** A message that is not a report at all is left completely alone — not recorded, not moved, not flagged. | The mailbox is also a human's. |
+| **The scraper needs an address *and* a code.** Its second pass (one address anywhere, enhanced status anywhere) exists only because Exchange puts them four lines apart, and that pass requires a dotted `5.1.10`-style status, never a bare three-digit number. | Prose is full of numbers that look like reply codes. The corpus contains a human reply saying "call me on 550 5551234" precisely to catch a scraper that would hard-bounce a live contact over a phone number. |
+| **Header lines that cannot name a recipient are stripped before scraping** (`Message-ID`, `References`, `From`, `X-*` …). | A quoted `Message-ID: <if1.4246.AbCd@domain>` is address-shaped, and counting it as a second candidate recipient made an otherwise unambiguous Exchange NDR ambiguous. Found by a failing test. |
+
+### The poller
+
+| Decision | Why |
+|---|---|
+| **The cursor is (UIDVALIDITY, UID), not UID.** A changed UIDVALIDITY resets it and logs loudly. | IMAP UIDs are only meaningful inside a generation. After a folder rebuild, a stored UID either re-reads everything or — far worse — is higher than anything that now exists and skips every new message **forever**. |
+| **Idempotency is a fingerprint**: sha256 of (the report's own Message-ID, or uidvalidity:uid) plus the failed recipient. | One report naming three recipients must make three rows; re-reading the folder must make none. A cheap `findUnique` runs first so the routine duplicate path does not log a constraint violation at error level. |
+| **`BODY.PEEK`** (imapflow's default — checked in its source, not assumed), **nothing is ever deleted**, and moving processed reports is opt-in and failure-tolerant. | The poller shares a mailbox with a person, and must not mark their mail read. The UID cursor is what prevents re-reading; moving is tidiness, not correctness. |
+| **One transaction per recorded bounce**: the row claims the fingerprint, the suppression is written and the message is stamped, together. | A crash between them would leave a fingerprint claimed with no suppression behind it, and the re-poll would skip it as a duplicate — a hard bounce silently lost. |
+| **`messages.status` stays `SENT` on a bounce**; `bounced_at` and `bounce_type` are new columns. | The mail genuinely was accepted by the server. Rewriting the status would make the queue's own progress figures disagree with themselves. "Delivered" is `SENT` minus bounced. |
+| **Three loops in one worker** — dispatch, sequences, bounces — and a third cron route with the same `CRON_SECRET` check. Bounce polling defaults to every 5 minutes. | The same dual-runner pattern as everything else. A bounce arrives minutes to hours after a send, so polling faster only adds IMAP logins. An unreachable IMAP server never stops sending. |
+
+### Reports
+
+| Decision | Why |
+|---|---|
+| **Rates are built from bounced *messages*, not bounce *reports*.** | Caught by looking at the rendered page: one address that soft-bounced four times made "delivered" read 5 of 13 when it should have read 9. A retrying server sends several reports about one message. Both numbers are shown, labelled as what they are. |
+| **Test-mode sends are excluded from every figure**, with the excluded count stated. | A 200-recipient dry run would otherwise look like a campaign with a 100% open rate. |
+| **Time buckets: SQL aggregates into 15-minute UTC buckets; JS folds them into local days, hours and weekdays with the same `zonedParts` the throttle uses.** | Every real IANA offset is a whole multiple of 15 minutes (India +5:30, Nepal +5:45), so a bucket never straddles a local hour — and DST stays correct, which `DATE_ADD(sent_at, INTERVAL <offset> MINUTE)` does not. A year is about 35,000 buckets, a cheap GROUP BY. |
+| **Charts are hand-written inline SVG, server-rendered, no library.** Counts are bars; rates are text. Slots below 30 sends are drawn pale and left unrated. | A rate drawn as a tall bar off a small sample is the commonest way a chart lies. The send-times histogram is mostly a picture of the throttle and the quiet-hours window, and is captioned to say exactly that. |
+| **Opens and clicks are deliberately absent from the sends-over-time chart.** | They arrive over the days *after* a send, so plotting them against the send date draws a relationship that is not there. They are in the table and the export. |
+| **The bounce poller's own state is at the top of the screen**, above the numbers. | A zero bounce count means three different things — nothing bounced, nothing has been read, or no poller exists — and they are not interchangeable. The banner says which. |
+| **The XLSX leads with a caveats sheet**, and the CSV carries the same text as comment lines. | A spreadsheet forwarded to someone else arrives without the screen's footnotes, and its open rate gets quoted as fact. |
+
+### Deployment
+
+| Decision | Why |
+|---|---|
+| **One Dockerfile, four targets** (`deps` → `builder` → `web` / `worker` / `migrate`). | The web app and the worker share a database queue and claim each other's rows; they must never be different builds of `dispatcher.ts`. Image size is the lesser concern, which is why the worker image keeps the full dependency tree and runs `scripts/worker.ts` through `tsx`. |
+| **`migrate` is a one-shot, and both long-running services wait on `service_completed_successfully`.** | Neither ever runs against a schema it was not built for. A failed migration leaves the stack down, which is the correct outcome. |
+| **`restart: unless-stopped` + `stop_grace_period: 40s` on the worker.** | The restart is the supervision the brief asked for, and it is safe because the queue is claim-based. The grace period is what lets SIGTERM finish the in-flight message and release the rest of the claim, instead of waiting out the stale-claim window on the next boot. |
+| **Exactly one worker.** | A second is *safe* (phase 4 proved four racing runners) but shares the same hourly cap, so it does not send faster. Scale the throttle, not the worker. |
+| **`vercel.json` ships per-minute schedules and will FAIL to deploy on Hobby.** | Verified against Vercel's own documentation (page updated 2026-07-15): **Hobby — 100 jobs per project, minimum interval once per day, per-hour precision (±59 min); Pro and Enterprise — once per minute, per-minute precision.** One daily invocation sends a 50-second chunk, which at the default 10s delay is five emails a day; a 10,000-recipient campaign would take five years. A loud deploy-time failure is better than that running silently. The documented alternatives are an external pinger on any plan, or the VPS worker. |
+
+### Verified
+
+**Unit** — `npm test`: **110 tests, all passing**. Of those, 17 classifier tests (including
+a sweep asserting that no combination of a 4.x.x code, a delayed action or an empty
+diagnostic can ever reach HARD) and 26 parser/MIME tests over a 15-message corpus in
+`src/lib/bounces/fixtures.ts`.
+
+**End to end** — `npx tsx scripts/qa/phase8-check.ts`: **42 assertions, all passing**.
+Real in that run: the dispatcher (so the Message-IDs under test are the ones a campaign
+actually sets), the **real IMAP server** (every report is `APPEND`ed to a folder on
+`mail.kumarinfotech.com` and read back by the poller over IMAP, UID cursor and all), and
+the database. Outbound SMTP goes to the local sink, so no mail leaves the machine.
+
+| Claim | Result |
+|---|---|
+| A hard bounce suppresses the address | Appended a 5.1.1 DSN quoting message #194's real Message-ID. Correlated `MESSAGE_ID`, classified `HARD`, linked to the right message *and* campaign, address on the suppression list as `BOUNCED`, message stamped `bounced_at` / `bounce_type` with `status` still `SENT`. |
+| **and a later campaign skips it** | A second campaign over the same list previewed **4 eligible, not 5**, enqueued 4, and the bounced address **never entered the queue at all**. |
+| Soft bounces count, and suppress only on repetition | Four separate 4.2.2 reports for one address: rows 1–3 recorded with `soft_count` 1, 2, 3 and the address still mailable; row 4 reached the threshold and suppressed. All four `SOFT`, exactly one `suppressed`. |
+| A forged report cannot suppress | A DSN identical in shape to the one that *did* suppress, naming a real contact, differing only in a wrong HMAC tag: recorded, matched `RECIPIENT`, `suppressed = false`, address still mailable. The controlled comparison is the point — same pipeline, same shape, one suppresses and one does not. |
+| A weak match is inert | A hard 5.1.1 with no quoted original: classified `HARD` on its own merits, matched `RECIPIENT`, not suppressed, and the reason recorded on the row. |
+| An out-of-office is not a bounce | Counted as an auto-reply; 0 hard, 0 soft, 0 suppressed. |
+| Re-reading records nothing twice | Second pass `nothing-new`; then the cursor was forced back to 0 and the same messages re-read — 8 duplicates detected, **0 new rows**. |
+| A renumbered folder resets rather than skips | `uidValidity` forced to a wrong value: `CURSOR-RESET` logged, all 8 messages re-examined, 8 duplicates, 0 new rows. |
+
+**Reports** — rendered in a browser against that data, and the three export endpoints
+answered `200`: CSV (campaigns and bounces, each with the caveat block as comment lines)
+and XLSX, which was read back with ExcelJS and has six sheets — the cover sheet of
+caveats plus campaigns, daily, bounces, events and send times.
+
+**Live, against real mail servers — INCOMPLETE, and should not be claimed otherwise.**
+`scripts/qa/phase8-setup.ts --send` mailed four genuinely dead addresses at **gmail.com,
+outlook.com, yahoo.com and a no-MX subdomain** at 21:58 IST on 27 Oct 2026, each with its
+Message-ID recorded. A fifth (to the sending domain itself) timed out at RCPT and stayed
+`PENDING` for retry. **More than two hours later the mailbox was still empty**, across all
+seven IMAP folders — so the relay is queuing and retrying rather than bouncing, and no
+report has come back yet. Consequences, stated plainly:
+
+- **No claim is made that any fixture matches live output from Google, Microsoft or
+  Yahoo.** The fixtures are hand-written and the file says so at the top. The *structural*
+  claims (where Postfix puts the Diagnostic-Code, that Exchange separates the address from
+  the code, that qmail writes `(#5.1.1)`) are the confident ones; the exact wording is not.
+- `scripts/qa/phase8-watch.sh` polls on a timer, and
+  `scripts/qa/phase8-check.ts --live-only --save` prints the parser's verdict on every
+  message in the real INBOX and saves the sources as fixtures. Run it once the reports
+  arrive and update this section with what was caught and what was missed.
+- What the live run *did* prove: the poller authenticates against the real server, lists
+  its folders, selects INBOX, fetches and parses messages, advances its cursor, and
+  correctly declined to treat the one message in there (a cPanel configuration notice) as
+  a delivery report.
+
+**`docker compose up` — NOT RUN.** Docker is not installed on this machine and installing
+it needs `sudo`, which was refused in this session. What *was* checked: the compose file
+is valid YAML and its merge anchors resolve (all three app services receive the overridden
+`DATABASE_URL` and `TZ`); the start-order graph is `db healthy → migrate exited 0 → web +
+worker`; `output: 'standalone'` is on and `next build` produces `.next/standalone/server.js`
+with a 118 MB pruned `node_modules`, which is what the `web` target copies; and the
+healthcheck expression was run against the live dev server and returned 401 as designed —
+its first form used `curl -f`, which treats that 401 as a failure and would have reported
+every healthy container as unhealthy, and that was fixed. **The image build and the stack
+coming up from scratch remain unverified.**
+
+**Also found while building this phase**
+
+- **`sendQuietHours` could not be switched off from the admin UI.** Its help text said
+  "Blank disables", but a blank DB value falls back to the env var by design
+  (DB > env > default), so clearing the field silently re-enabled `SEND_QUIET_HOURS` from
+  `.env`. The QA run hit it as `stop=quiet-hours`. The help text now says to enter `off`,
+  which any non-range value already did. The resolution order was deliberately left
+  alone — changing it would affect every setting in the app.
+
+**Known limits.**
+
+- Bounce figures are a floor, never a count: a report can arrive days after a send, and
+  all of it depends on the poller having run. The UI says so in three places.
+- Correlation depends on `TOKEN_SECRET` (or `NEXTAUTH_SECRET`) staying stable. Rotating it
+  orphans the bounces of mail already in flight — they fall back to weak matches, which do
+  not suppress. The runbook says this under backups.
+- `HEADER_ID` is a strong-enough match by judgement, not by proof: the id is a plain
+  integer, and the defence is that an attacker would need to know both it and the exact
+  recipient of that message. `MESSAGE_ID` is the one that is genuinely unforgeable.
+- The ARF branch records a complaint but does not suppress on it. A spam complaint
+  arguably should; it is deliberately left to a human until there is a real feedback loop
+  to test against.
+- "Best send times" is observational, not an experiment, and cannot be anything else
+  without deliberately randomising send times.
+- Reports are not paginated: the campaign table takes the 50 most recent campaigns in the
+  window and the event table the 25 most recent.
+
+---
+
 ## 10. Open items
 
-- **Bounce handling** — manual until phase 8's IMAP poller. If deliverability at
-  10k scale matters, adding a transactional provider as a *second* driver later (the send
-  layer is already an interface) would give real bounce/complaint webhooks without a
-  rewrite.
-- **Vercel cron plan limits** — confirm before treating Vercel as the production target.
+- **The live bounce corpus is incomplete.** Four real messages went to dead addresses at
+  Google, Microsoft, Yahoo and a no-MX domain; at the time of writing the relay had not
+  yet returned a report (§9i). Run `npx tsx scripts/qa/phase8-check.ts --live-only --save`
+  once they arrive and record which formats were actually proved.
+- **"Stop on reply"** — the IMAP poller now reads the mailbox, so the machinery exists,
+  but the feature is not built. It needs a reply matched to a Message (a real reply
+  carries the signed Message-ID in `In-Reply-To`) and an enrolment stop reason.
+- **A transactional provider as a second send driver.** The send layer is already an
+  interface. That buys real delivery receipts and complaint feedback loops, neither of
+  which plain SMTP can give — see the end of DELIVERABILITY.md.
+- ~~**Vercel cron plan limits**~~ — confirmed, §9i. Hobby is once per day, which makes
+  bulk sending there useless; Pro or an external pinger.
+- **`nodemailer` is on 7.x and carries a long advisory list** (SMTP command injection via
+  `envelope.size`, several addressparser DoS and parsing bugs). `npm audit` wants 10.2.1,
+  a breaking change. None is obviously reachable from this code — the app never takes a
+  recipient list from an untrusted source — but it should be looked at deliberately
+  rather than left sitting on the list.
+- **The schema header says dev runs MariaDB 10.4**; it is actually 11.8, and the Compose
+  file pins 11.8 to match. The "no SKIP LOCKED" rule the comment justifies is still the
+  right rule (it keeps the queue portable), but the stated reason is out of date.
 - **Whether `MANAGER` and `VIEWER` are both needed in v1**, or just ADMIN + one staff role.

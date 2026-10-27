@@ -1,0 +1,44 @@
+# Keep the build context small and, more importantly, keep secrets and local
+# state out of the image entirely.
+
+# Secrets. The containers get their environment from docker-compose.yml's
+# env_file, at RUN time — never baked into a layer, where it would survive in
+# the image history.
+.env
+.env.*
+.admin-credentials.txt
+
+# Installed and built artefacts: both are produced inside the build.
+node_modules
+.next
+out
+build
+*.tsbuildinfo
+next-env.d.ts
+
+# Local uploads — contact lists and campaign attachments. Real data, mounted
+# as a volume at runtime rather than copied in.
+public/uploads
+
+.git
+.gitignore
+.claude
+_
+
+# Nothing in the image needs these.
+docs
+README.md
+AGENTS.md
+Dockerfile
+.dockerignore
+docker-compose.yml
+docker
+
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+coverage
+.DS_Store
+*.pem
+.vercel

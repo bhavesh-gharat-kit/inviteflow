@@ -16,13 +16,14 @@ import { prisma } from '@/lib/prisma'
 
 export type SettingType = 'string' | 'int' | 'bool' | 'csv'
 
-export type SettingGroup = 'app' | 'smtp' | 'send' | 'org' | 'auth'
+export type SettingGroup = 'app' | 'smtp' | 'send' | 'bounce' | 'org' | 'auth'
 
 /** Heading for each group on the settings screen (the type forces a new group to be named here). */
 export const SETTING_GROUP_LABELS: Record<SettingGroup, string> = {
   app: 'Application',
   smtp: 'SMTP & sender',
   send: 'Sending & throttle',
+  bounce: 'Bounce handling (IMAP)',
   org: 'Organisation & branding',
   auth: 'Sign-in security',
 }
@@ -132,7 +133,11 @@ export const SETTING_SPECS = {
     default: '22-7',
     group: 'send',
     label: 'Quiet hours',
-    help: 'Local-time window when nothing is sent, as startHour-endHour. Blank disables.',
+    // "Blank disables" was wrong, and the phase 8 QA run is what caught it: a
+    // blank DB value falls back to the env var by design (DB > env > default),
+    // so clearing this field re-enables whatever SEND_QUIET_HOURS says. Any
+    // value that is not an hour range disables the window, so "off" does it.
+    help: 'Local-time window when nothing is sent, as startHour-endHour (e.g. 22-7). Enter "off" to disable — leaving it blank falls back to the SEND_QUIET_HOURS environment variable instead.',
   },
   sendPerDomainPerMinute: {
     type: 'int',
@@ -157,6 +162,92 @@ export const SETTING_SPECS = {
     group: 'send',
     label: 'Sending timezone',
     help: 'Quiet hours and the hourly/daily rate buckets are measured in this zone, so they mean the same thing on a VPS in IST and on a serverless host running UTC.',
+  },
+
+  // ─── Bounce handling (phase 8) ─────────────────────────────────────────────
+  // SMTP has no webhooks, so the only report of a failure after the server
+  // accepted the mail is the bounce it mails back. The poller reads the sending
+  // mailbox over IMAP; see docs/DELIVERABILITY.md.
+  bouncePollEnabled: {
+    type: 'bool',
+    env: 'BOUNCE_POLL_ENABLED',
+    default: 'false', // fail safe: nothing reads a mailbox until it is asked to
+    group: 'bounce',
+    label: 'Poll the mailbox for bounces',
+    help: 'Off means the runners skip the bounce pass entirely. Turn it on once the IMAP details below are right.',
+  },
+  imapHost: {
+    type: 'string',
+    env: 'IMAP_HOST',
+    default: '',
+    group: 'bounce',
+    label: 'IMAP host',
+    help: 'Usually the same server as SMTP.',
+  },
+  imapPort: { type: 'int', env: 'IMAP_PORT', default: '993', group: 'bounce', label: 'IMAP port' },
+  imapSecure: {
+    type: 'bool',
+    env: 'IMAP_SECURE',
+    default: 'true', // implicit TLS on 993 is the normal case, and the safe one
+    group: 'bounce',
+    label: 'Implicit TLS (port 993)',
+    help: 'Off means STARTTLS on port 143. Leave it on unless the host only offers 143.',
+  },
+  imapUser: {
+    type: 'string',
+    env: 'IMAP_USER',
+    default: '',
+    group: 'bounce',
+    label: 'IMAP username',
+    help: 'The mailbox the bounces arrive in — normally the same account the campaigns are sent from.',
+  },
+  imapPassword: {
+    type: 'string',
+    env: 'IMAP_PASSWORD',
+    default: '',
+    secret: true,
+    group: 'bounce',
+    label: 'IMAP password',
+  },
+  imapMailbox: {
+    type: 'string',
+    env: 'IMAP_MAILBOX',
+    default: 'INBOX',
+    group: 'bounce',
+    label: 'Folder to read',
+    help: 'INBOX, or a folder a server-side rule files bounce reports into.',
+  },
+  imapProcessedFolder: {
+    type: 'string',
+    env: 'IMAP_PROCESSED_FOLDER',
+    default: '',
+    group: 'bounce',
+    label: 'Move processed bounces to',
+    help: 'Optional folder name. Blank leaves every message where it is — the UID cursor is what stops a message being read twice, so moving is tidiness, not correctness.',
+  },
+  bounceSoftThreshold: {
+    type: 'int',
+    env: 'BOUNCE_SOFT_THRESHOLD',
+    default: '4',
+    group: 'bounce',
+    label: 'Soft bounces before suppressing',
+    help: 'A 4.x.x bounce is temporary — a full mailbox, a greylisting server. Suppressing on the first one throws away good addresses; this many inside the window below is treated as a real failure.',
+  },
+  bounceSoftWindowDays: {
+    type: 'int',
+    env: 'BOUNCE_SOFT_WINDOW_DAYS',
+    default: '14',
+    group: 'bounce',
+    label: 'Soft-bounce window (days)',
+    help: 'Older soft bounces stop counting, so an address that failed during one bad week is not suppressed a year later.',
+  },
+  bounceMaxPerRun: {
+    type: 'int',
+    env: 'BOUNCE_MAX_PER_RUN',
+    default: '200',
+    group: 'bounce',
+    label: 'Messages per poll',
+    help: 'Bounds one pass so a serverless invocation finishes inside its time budget. The cursor means the rest are read on the next run.',
   },
 
   // ─── Organisation / email branding ─────────────────────────────────────────

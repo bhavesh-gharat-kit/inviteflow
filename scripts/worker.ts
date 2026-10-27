@@ -25,12 +25,18 @@
  *   WORKER_IDLE_MS    pause when the queue is empty (default 5000)
  *   SEQUENCE_INTERVAL_MS  how often the follow-up evaluator runs (default 60000).
  *                     It only ENQUEUES; the dispatcher in this same loop sends.
+ *   BOUNCE_INTERVAL_MS    how often the IMAP bounce poller runs (default 300000,
+ *                     i.e. 5 minutes). A bounce arrives minutes to hours after
+ *                     the send, so polling faster buys nothing and just adds
+ *                     IMAP logins. Switched off entirely unless
+ *                     Settings → Bounce handling says otherwise.
  */
 import 'dotenv/config'
 import { prisma } from '@/lib/prisma'
 import { describeDispatch, dispatchChunk, type DispatchResult } from '@/lib/sending/dispatcher'
 import { getThrottle, staleClaimMinutes } from '@/lib/sending/throttle'
 import { describeSequenceRun, runSequences } from '@/lib/sequences/evaluator'
+import { describePoll, pollBounces } from '@/lib/bounces/poller'
 
 function envInt(name: string, fallback: number): number {
   const n = Number.parseInt(process.env[name] ?? '', 10)
@@ -40,6 +46,9 @@ function envInt(name: string, fallback: number): number {
 const CHUNK_MS = envInt('WORKER_CHUNK_MS', 60_000)
 const IDLE_MS = envInt('WORKER_IDLE_MS', 5_000)
 const SEQUENCE_MS = envInt('SEQUENCE_INTERVAL_MS', 60_000)
+const BOUNCE_MS = envInt('BOUNCE_INTERVAL_MS', 300_000)
+/** Bounded so a backlog of bounce reports can never starve the sender. */
+const BOUNCE_BUDGET_MS = 25_000
 /** The evaluator is quick; this just bounds a pathological backlog so dispatch is never starved. */
 const SEQUENCE_BUDGET_MS = 20_000
 /** Longest pause between chunks, so a settings change is picked up promptly. */
@@ -111,6 +120,10 @@ async function main(): Promise<void> {
 
   let quietLogged = ''
   let lastSequenceRun = 0
+  // Deliberately not 0: the first dispatch should start immediately on boot,
+  // and a mailbox poll a few seconds later costs nothing.
+  let lastBouncePoll = 0
+  let bounceQuietLogged = ''
 
   while (!shuttingDown) {
     // The second loop: decide who is owed a follow-up and enqueue it, so the
@@ -123,6 +136,25 @@ async function main(): Promise<void> {
         if (run.enrolled + run.examined + run.stoppedBySweep + run.errors > 0) console.info(`[worker] ${describeSequenceRun(run)}`)
       } catch (err) {
         console.error('[worker] sequence evaluator threw:', err)
+      }
+    }
+
+    // The third loop: read the mailbox for bounce reports. Like the evaluator
+    // it does not send, and like the evaluator a failure here must never stop
+    // sending — an unreachable IMAP server is not a reason to stop a campaign.
+    if (Date.now() - lastBouncePoll >= BOUNCE_MS) {
+      lastBouncePoll = Date.now()
+      try {
+        const poll = await pollBounces({ budgetMs: BOUNCE_BUDGET_MS, abort })
+        // "disabled" and "nothing-new" are the steady states; printing them
+        // every five minutes would bury everything else.
+        const quiet = poll.stop === 'disabled' || poll.stop === 'nothing-new' || poll.stop === 'not-configured'
+        if (!quiet || bounceQuietLogged !== poll.stop) {
+          console.info(`[worker] ${describePoll(poll)}`)
+          bounceQuietLogged = quiet ? poll.stop : ''
+        }
+      } catch (err) {
+        console.error('[worker] bounce poller threw:', err)
       }
     }
 

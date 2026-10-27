@@ -179,3 +179,94 @@ rm -rf public/uploads/documents/rsvp          # invitee uploads are left on disk
 ```
 
 Delete the `appBaseUrl` settings row too if you added one.
+
+---
+
+# QA harness — phase 8 (reports and the bounce poller)
+
+Reproduces the checks recorded in [docs/PLAN.md §9i](../../docs/PLAN.md).
+
+## Is VERP available on this mail host?
+
+```bash
+npx tsx scripts/qa/phase8-verp-probe.ts
+```
+
+Sends one message to the sending mailbox *itself* with a Variable Envelope Return Path
+(`MAIL FROM: <bounce+probe-12345@domain>`) and reports whether the server accepted it.
+This is the evidence behind choosing a signed `Message-ID` over VERP — on
+`mail.kumarinfotech.com` it answers `550 Sender verify failed`.
+
+## The acceptance run
+
+```bash
+node scripts/qa/smtp-sink.mjs 2525 /tmp/sink.log &
+npx tsx scripts/qa/phase8-check.ts
+```
+
+42 assertions. What is real in that run matters more than the count:
+
+| | |
+|---|---|
+| the dispatcher | real — so the Message-IDs under test are the ones a campaign actually sets |
+| the IMAP server | **real** — every report is `APPEND`ed to `INBOX.inviteflow-qa` on `mail.kumarinfotech.com` and read back by the poller over IMAP, UID cursor and all |
+| the database | real — suppression, the soft-bounce tally, and the later campaign that must skip |
+| outbound SMTP | the local sink, so no mail leaves the machine |
+| the bounce messages | **synthetic** — their formats are modelled, not captured. See `src/lib/bounces/fixtures.ts` |
+
+It needs real IMAP credentials in `.env` (`IMAP_HOST`, `IMAP_USER`, `IMAP_PASSWORD`) and
+creates the QA folder itself. It overrides the SMTP and throttle settings for the duration
+and restores them in a `finally`, so an interrupted run does not leave the app pointed at
+the sink.
+
+> `sendQuietHours` is set to `off`, not blank. A blank DB value falls back to the env var
+> by design (DB > env > default), so clearing it re-enables `SEND_QUIET_HOURS` from `.env`.
+
+## The live test — real mail to real dead addresses
+
+```bash
+npx tsx scripts/qa/phase8-setup.ts            # create the fixtures, send nothing
+npx tsx scripts/qa/phase8-setup.ts --send     # ⚠ sends real email
+```
+
+`--send` mails five addresses that cannot belong to anyone — a random local part at
+gmail.com, outlook.com, yahoo.com, the sending domain, and a subdomain with no MX — with
+test mode off and quiet hours suspended for the duration, both restored afterwards. It
+prints each message's Message-ID, which is what a bounce report will quote back.
+
+Then wait. A DSN for a recipient rejected at RCPT time arrives in seconds; a relay that
+queues and retries instead can take hours, and a final bounce up to several days.
+
+```bash
+sh scripts/qa/phase8-watch.sh 300 12          # poll every 5 min, 12 times
+npx tsx scripts/qa/phase8-check.ts --live-only --save
+```
+
+`--live-only` prints the parser's verdict on **every** message in the real INBOX — the
+format it decided on, why, the ids it recovered and the recipients it read — without
+recording anything. `--save` writes each source to `src/lib/bounces/fixtures/` so the
+corpus becomes real over time. Record what it caught and what it missed in §9i.
+
+## Cleaning up
+
+```bash
+npx tsx scripts/qa/phase8-teardown.ts --keep-probe --yes   # while bounces are outstanding
+npx tsx scripts/qa/phase8-teardown.ts --yes                # everything
+```
+
+`--keep-probe` keeps the real-mail probe campaign and its contacts. Keep them until their
+reports have arrived: the poller correlates against those Message rows, and deleting them
+turns a strong `MESSAGE_ID` match into a weak one that suppresses nothing.
+
+The QA IMAP folder is never deleted by a script. Remove `INBOX.inviteflow-qa` from a mail
+client if you want it gone.
+
+## Checking the result by hand
+
+```sql
+SELECT type, matched_by, suppressed, COUNT(*) FROM bounces GROUP BY 1,2,3;
+SELECT email, reason, note FROM suppressions WHERE reason = 'BOUNCED';
+SELECT mailbox, uid_validity, last_uid, last_polled_at, last_error FROM mailbox_cursors;
+-- messages that bounced, as opposed to reports received
+SELECT bounce_type, COUNT(*) FROM messages WHERE bounced_at IS NOT NULL GROUP BY 1;
+```

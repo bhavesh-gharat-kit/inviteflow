@@ -55,6 +55,7 @@ import { isSuppressed } from '@/lib/sending/suppression'
 import { applyTracking, getBaseUrl, prepareTokens, unsubscribeHeaders } from '@/lib/tracking/service'
 import { loadCampaignAttachments, type LoadedAttachment } from '@/lib/sending/attachments'
 import { ensureInvitation, rsvpUrl } from '@/lib/events/rsvp'
+import { buildSmtpMessageId } from '@/lib/bounces/message-id'
 import {
   assertSmtpConfigured,
   createSmtpTransport,
@@ -252,6 +253,8 @@ export interface ClaimedMessage {
   contactId: string
   email: string
   attempts: number
+  /** Phase 8: set on a retry, so a resend keeps the Message-ID a bounce quotes. */
+  smtpMessageId: string | null
 }
 
 /**
@@ -287,7 +290,7 @@ export async function claimMessages(runnerId: string, campaignIds: string[], lim
   return prisma.message.findMany({
     where: { claimedBy: runnerId, status: MessageStatus.CLAIMED },
     orderBy: [{ priority: 'asc' }, { id: 'asc' }],
-    select: { id: true, campaignId: true, contactId: true, email: true, attempts: true },
+    select: { id: true, campaignId: true, contactId: true, email: true, attempts: true, smtpMessageId: true },
   })
 }
 
@@ -690,12 +693,36 @@ export async function dispatchChunk(options: DispatchOptions): Promise<DispatchR
         attachmentCache.set(campaign.id, attachments)
       }
 
+      // ─── the Message-ID, so a bounce days later can be traced back ─────
+      // Generated rather than left to nodemailer, because the id is how the
+      // phase 8 IMAP poller ties a DSN to this row: it encodes msg.id and an
+      // HMAC only this app can produce (lib/bounces/message-id.ts explains why
+      // this and not VERP). Stored BEFORE the send, so a mail that is accepted
+      // but whose SENT write is lost is still correlatable. Reused on a retry,
+      // for the same reason the tracking tokens are.
+      const fromAddress = campaign.fromEmail || smtp.fromEmail
+      let smtpMessageId = msg.smtpMessageId ?? null
+      if (!smtpMessageId) {
+        const candidate = buildSmtpMessageId(msg.id, fromAddress)
+        if (candidate) {
+          // updateMany with the null guard, so a concurrent writer cannot
+          // replace an id already in a recipient's inbox.
+          await prisma.message.updateMany({ where: { id: msg.id, smtpMessageId: null }, data: { smtpMessageId: candidate } })
+          smtpMessageId =
+            (await prisma.message.findUnique({ where: { id: msg.id }, select: { smtpMessageId: true } }))?.smtpMessageId ?? null
+        }
+      }
+
       const sendStarted = Date.now()
       try {
         await transport.sendMail({
+          // Omitted when there is no signing secret: nodemailer then generates
+          // its own random id, the mail still goes, and the bounce poller falls
+          // back to its weaker matches (which never suppress).
+          ...(smtpMessageId ? { messageId: `<${smtpMessageId}>` } : {}),
           from: {
             name: campaign.fromName || smtp.fromName,
-            address: campaign.fromEmail || smtp.fromEmail,
+            address: fromAddress,
           },
           to: deliverTo.join(', '),
           replyTo: campaign.replyTo || smtp.replyTo || undefined,

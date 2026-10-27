@@ -25,7 +25,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: '/campaigns', label: 'Campaigns', icon: 'Send', permission: 'campaigns.read', built: true },
   { href: '/events', label: 'Events & RSVP', icon: 'CalendarCheck', permission: 'events.read', built: true },
   { href: '/sequences', label: 'Follow-ups', icon: 'Repeat', permission: 'campaigns.read', built: true },
-  { href: '/reports', label: 'Reports', icon: 'ChartBar', permission: 'campaigns.read', built: false, phase: 8 },
+  { href: '/reports', label: 'Reports', icon: 'ChartBar', permission: 'campaigns.read', built: true },
   { href: '/users', label: 'Users', icon: 'UserCog', permission: 'users.manage', built: true },
   { href: '/settings', label: 'Settings', icon: 'Settings', permission: 'settings.manage', built: true },
   { href: '/audit-logs', label: 'Audit log', icon: 'ScrollText', permission: 'audit.read', built: true },

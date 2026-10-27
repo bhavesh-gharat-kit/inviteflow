@@ -1,0 +1,146 @@
+# InviteFlow — the whole stack: Next.js, MariaDB, and the worker.
+#
+#   cp .env.example .env     # fill in the secrets and the SMTP/IMAP details
+#   docker compose up -d --build
+#   docker compose run --rm migrate   # only to re-run migrations by hand
+#   docker compose logs -f worker
+#
+# Start order is enforced rather than hoped for:
+#
+#   db  ──(healthy)──▶  migrate  ──(exited 0)──▶  web
+#                                              └▶  worker
+#
+# `migrate` is a one-shot container that runs `prisma migrate deploy` and exits.
+# Both long-running services wait for it to exit *successfully*, so neither ever
+# serves traffic or claims a queue row against a schema it was not built for. A
+# failed migration leaves the stack down, which is the correct outcome — far
+# better than a half-migrated database being written to by two processes.
+#
+# The worker is the supervised one: `restart: unless-stopped` brings it back
+# after a crash, an OOM kill, or a host reboot. That is safe because the queue
+# is claim-based — a dead worker's CLAIMED rows go back to PENDING after the
+# stale-claim window, and SIGTERM (which `docker compose stop` sends) makes it
+# finish the message in flight and release the rest of its claim first.
+
+name: inviteflow
+
+services:
+  # ─────────────────────────────────────────────────────────────────────────
+  # Pinned to 11.8 because that is what the schema and the queue were developed
+  # and tested against. A major-version bump is a deliberate operation, not
+  # something a rebuild should do silently.
+  db:
+    image: mariadb:11.8
+    restart: unless-stopped
+    environment:
+      # These two are read by the image's entrypoint on FIRST BOOT only, to
+      # create the database and user. Changing them later does nothing — see
+      # docs/RUNBOOK.md on rotating the database password.
+      MARIADB_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      MARIADB_DATABASE: ${MYSQL_DATABASE:-inviteflow}
+      MARIADB_USER: ${MYSQL_USER:-inviteflow}
+      MARIADB_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      # utf8mb4 throughout: organisation names and RSVP free-text answers
+      # contain scripts and emoji that utf8mb3 silently mangles.
+      MARIADB_AUTO_UPGRADE: "1"
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      # The queue claims rows with UPDATE … ORDER BY … LIMIT and the sequence
+      # evaluator takes row locks; both want the default InnoDB behaviour and
+      # neither uses SKIP LOCKED, so nothing here needs tuning for them.
+      - --max-connections=200
+    volumes:
+      - db-data:/var/lib/mysql
+    healthcheck:
+      # healthcheck.sh ships with the mariadb image. --connect proves the
+      # server accepts a connection, not merely that the process exists, which
+      # is the difference that matters when `migrate` runs next.
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    # Not published to the host by default: the database is only reachable from
+    # the other containers. Uncomment to inspect it with a local client.
+    # ports:
+    #   - "127.0.0.1:3307:3306"
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # One-shot. Exits 0 when the schema is current; exits non-zero and holds the
+  # rest of the stack down if a migration fails.
+  migrate:
+    build:
+      context: .
+      target: migrate
+    env_file: [.env]
+    environment: &app-env
+      # Overrides whatever .env says: inside the compose network the database
+      # is `db`, not 127.0.0.1. Everything else (secrets, SMTP, IMAP, storage)
+      # comes from .env as written.
+      DATABASE_URL: mysql://${MYSQL_USER:-inviteflow}:${MYSQL_PASSWORD}@db:3306/${MYSQL_DATABASE:-inviteflow}
+      TZ: ${TZ:-Asia/Kolkata}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  # ─────────────────────────────────────────────────────────────────────────
+  web:
+    build:
+      context: .
+      target: web
+    env_file: [.env]
+    environment:
+      <<: *app-env
+      PORT: "3100"
+      HOSTNAME: 0.0.0.0
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-3100}:3100"
+    volumes:
+      # Only used when STORAGE_PROVIDER=local. With s3 or mediahost this
+      # volume stays empty and can be removed — see docs/RUNBOOK.md on why a
+      # single container with a local disk is the wrong shape for more than one
+      # web replica.
+      - uploads:/app/public/uploads
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # The sender. Also runs the follow-up evaluator and the IMAP bounce poller,
+  # all three in one loop — see scripts/worker.ts.
+  worker:
+    build:
+      context: .
+      target: worker
+    env_file: [.env]
+    environment:
+      <<: *app-env
+      RUNNER_MODE: worker
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    # SIGTERM starts the graceful shutdown: finish the message being sent,
+    # record it, release every other claim, exit. 40s is comfortably more than
+    # one send plus its database write; past that Docker sends SIGKILL and the
+    # stale-claim reclaim cleans up instead.
+    stop_grace_period: 40s
+    volumes:
+      - uploads:/app/public/uploads
+    # Exactly one. A second worker is *safe* — the claim is atomic and phase 4
+    # verified four racing runners — but both share one hourly cap, so two
+    # workers do not send faster, they just take turns. Scale the throttle, not
+    # the worker.
+    deploy:
+      replicas: 1
+
+volumes:
+  db-data:
+  uploads:

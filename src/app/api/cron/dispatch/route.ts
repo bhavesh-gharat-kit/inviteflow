@@ -15,8 +15,8 @@
 // email, so it is compared in constant time and refuses to run at all if the
 // secret is unset. There is no fallback to "allow if no secret configured".
 
-import { timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
+import { authoriseCron } from '@/lib/cron-auth'
 import { describeDispatch, dispatchChunk } from '@/lib/sending/dispatcher'
 
 /**
@@ -28,39 +28,8 @@ import { describeDispatch, dispatchChunk } from '@/lib/sending/dispatcher'
 export const maxDuration = 60
 const BUDGET_MS = 50_000
 
-function constantTimeEqual(a: string, b: string): boolean {
-  const left = Buffer.from(a)
-  const right = Buffer.from(b)
-  // timingSafeEqual throws on a length mismatch, which would itself leak the
-  // length; compare against a same-length buffer and fold the result in.
-  if (left.length !== right.length) {
-    timingSafeEqual(left, left)
-    return false
-  }
-  return timingSafeEqual(left, right)
-}
-
-function authorise(req: Request): NextResponse | null {
-  const expected = process.env.CRON_SECRET?.trim()
-  if (!expected) {
-    console.error('[cron] refused: CRON_SECRET is not set')
-    return NextResponse.json({ error: 'CRON_SECRET is not configured on this deployment' }, { status: 503 })
-  }
-
-  // Vercel Cron sends Authorization: Bearer <CRON_SECRET>; an external pinger
-  // is usually easier to configure with a plain header.
-  const bearer = req.headers.get('authorization')?.replace(/^Bearer\s+/i, '')
-  const provided = req.headers.get('x-cron-secret') ?? bearer ?? ''
-
-  if (!provided || !constantTimeEqual(provided, expected)) {
-    console.warn('[cron] rejected a dispatch request with a missing or wrong secret')
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-  return null
-}
-
 async function handle(req: Request): Promise<NextResponse> {
-  const denied = authorise(req)
+  const denied = authoriseCron(req)
   if (denied) return denied
 
   const url = new URL(req.url)

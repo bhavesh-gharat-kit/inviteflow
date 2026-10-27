@@ -214,7 +214,9 @@ async function completeFinishedCampaigns(campaignIds: string[]): Promise<string[
     // Guarded on status so a campaign paused in the meantime is not completed
     // out from under the person who paused it.
     const res = await prisma.campaign.updateMany({
-      where: { id, status: CampaignStatus.SENDING },
+      // isFollowUp: a sequence step's campaign is never "finished" — the next
+      // evaluator pass may enqueue into it, and completing it would strand them.
+      where: { id, status: CampaignStatus.SENDING, isFollowUp: false },
       data: { status: CampaignStatus.COMPLETED, completedAt: new Date() },
     })
     if (res.count > 0) {

@@ -6,8 +6,7 @@
 // Phase 4 scope: campaigns, the MySQL send queue, rate-limit ledger, attachments.
 // Phase 5 scope: open/click tracking, unsubscribe tokens.
 // Phase 6 scope: events, tokenized invitations, RSVP responses.
-// Sequences land in a later phase — see docs/PLAN.md section 5 for the full
-// intended model.
+// Phase 7 scope: follow-up sequences.
 //
 // Target: MySQL / MariaDB. Dev runs MariaDB 10.4, which has no SELECT ... SKIP
 // LOCKED, so the phase-4 queue claims rows with an atomic UPDATE ... LIMIT
@@ -107,6 +106,7 @@ model User {
   campaignsLaunched Campaign[]   @relation("CampaignLaunchedBy")
   attachments       Attachment[]
   events            Event[]
+  sequences         Sequence[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -204,6 +204,7 @@ model Contact {
   memberships ContactListMember[]
   messages    Message[]
   invitations Invitation[]
+  enrollments SequenceEnrollment[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -365,6 +366,7 @@ model Template {
 
   // A template in use by a campaign cannot be deleted (templateUsageCount).
   campaigns Campaign[]
+  steps     SequenceStep[]
 
   updatedById String? @map("updated_by_id")
   updatedBy   User?   @relation(fields: [updatedById], references: [id], onDelete: SetNull)
@@ -425,6 +427,14 @@ model Campaign {
 
   status CampaignStatus @default(DRAFT)
 
+  // Phase 7. True for the hidden campaign a sequence step sends through (one per
+  // step). It exists because Message is unique on (campaignId, contactId): the
+  // follow-up to a contact cannot share a campaign with the original mail, and
+  // the dispatcher only knows how to send a Message that belongs to a campaign.
+  // Hidden from /campaigns, and never marked COMPLETED by the dispatcher —
+  // there is always another follow-up that might be enqueued.
+  isFollowUp Boolean @default(false) @map("is_follow_up")
+
   // Sender identity. Blank falls back to the SMTP settings at send time, so a
   // campaign created before the mail host was configured still works.
   fromName  String? @map("from_name") @db.VarChar(150)
@@ -455,6 +465,8 @@ model Campaign {
   attachments       Attachment[]
   trackedLinks      TrackedLink[]
   unsubscribeTokens UnsubscribeToken[]
+  sequences         Sequence[]
+  sequenceStep      SequenceStep?
 
   createdById  String? @map("created_by_id")
   createdBy    User?   @relation("CampaignCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
@@ -467,6 +479,7 @@ model Campaign {
   // The dispatcher's first question every chunk: which campaigns are sendable?
   @@index([status])
   @@index([status, scheduledAt])
+  @@index([isFollowUp])
   @@index([templateId])
   @@index([eventId])
   @@index([createdAt])
@@ -764,6 +777,7 @@ model Event {
 
   invitations Invitation[]
   campaigns   Campaign[]
+  sequences   Sequence[]
 
   createdById String? @map("created_by_id")
   createdBy   User?   @relation(fields: [createdById], references: [id], onDelete: SetNull)
@@ -868,4 +882,151 @@ model RateLimit {
   @@id([scope, bucket])
   @@index([updatedAt])
   @@map("rate_limits")
+}
+
+// ============================================================================
+// FOLLOW-UP SEQUENCES  (phase 7)
+// ============================================================================
+//
+// "Remind everyone who has not responded after 3 days."
+//
+// The evaluator (lib/sequences/evaluator.ts) never sends. It decides, and its
+// only output is Message rows; the phase 4 dispatcher sends them, paces them,
+// honours quiet hours and re-checks suppression immediately before each send.
+
+enum SequenceCondition {
+  ALWAYS // send regardless
+  NO_OPEN // only if the contact has opened nothing earlier in this thread
+  NO_CLICK // only if the contact has clicked nothing earlier in this thread
+  NO_RSVP // only if the contact has not answered the event (needs an event)
+
+  @@map("sequence_condition")
+}
+
+enum EnrollmentStatus {
+  ACTIVE
+  STOPPED // terminal. stoppedReason says why, including "ran to the end"
+
+  @@map("enrollment_status")
+}
+
+enum EnrollmentStopReason {
+  UNSUBSCRIBED // suppression row with reason UNSUBSCRIBED
+  SUPPRESSED // any other suppression (manual, complaint, invalid)
+  BOUNCED // suppression row with reason BOUNCED
+  DELIVERY_FAILED // the last follow-up to them failed permanently or ran out of retries
+  RSVP // they answered the event (accepted, declined or waitlisted)
+  FINISHED // the last step has been dealt with
+  MAX_FOLLOWUPS // the sequence's follow-up ceiling was reached
+  CONTACT_UNAVAILABLE // contact deleted, archived or has no address
+  MANUAL // a person stopped it
+
+  @@map("enrollment_stop_reason")
+}
+
+model Sequence {
+  id          String  @id @default(cuid())
+  name        String  @unique @db.VarChar(150)
+  description String? @db.VarChar(500)
+
+  // Optional scope. A sequence with a campaign auto-enrols everyone that
+  // campaign actually SENT to (measured from each message's sentAt). One with no
+  // campaign is enrolled by hand from a list.
+  campaignId String?   @map("campaign_id")
+  campaign   Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+
+  // What NO_RSVP and the RSVP stop condition look at. Falls back to the
+  // campaign's own event when null.
+  eventId String? @map("event_id")
+  event   Event?  @relation(fields: [eventId], references: [id], onDelete: SetNull)
+
+  // Off until a person turns it on: creating a sequence must never start mailing.
+  isActive Boolean @default(false) @map("is_active")
+
+  // The ceiling on follow-ups to any one contact, whatever the steps say. The
+  // validation layer caps it at 5; the evaluator enforces it per enrolment.
+  maxFollowUps Int @default(3) @map("max_follow_ups")
+
+  steps       SequenceStep[]
+  enrollments SequenceEnrollment[]
+
+  createdById String? @map("created_by_id")
+  createdBy   User?   @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([isActive])
+  @@index([campaignId])
+  @@index([eventId])
+  @@map("sequences")
+}
+
+model SequenceStep {
+  id String @id @default(cuid())
+
+  sequenceId String   @map("sequence_id")
+  sequence   Sequence @relation(fields: [sequenceId], references: [id], onDelete: Cascade)
+
+  // 1-based and gap-free. enrollment.currentStep is the number of steps already
+  // dealt with, so the next step to run is position = currentStep + 1.
+  position Int
+
+  // Days after the previous step was SENT (after enrolment, for step 1).
+  offsetDays Int @map("offset_days")
+
+  condition SequenceCondition @default(ALWAYS)
+
+  templateId String   @map("template_id")
+  template   Template @relation(fields: [templateId], references: [id], onDelete: Restrict)
+
+  // The hidden follow-up campaign this step's Messages belong to. Created
+  // lazily by the evaluator the first time the step has something to enqueue.
+  campaignId String?   @unique @map("campaign_id")
+  campaign   Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+
+  @@unique([sequenceId, position])
+  @@index([templateId])
+  @@map("sequence_steps")
+}
+
+// One row per (sequence, contact), EVER. That unique key is the first line of
+// defence for "a contact is never in two active enrolments": there is never a
+// second row to be active. The cost is that a contact who finished a sequence
+// cannot be re-enrolled in the same sequence; make a new one.
+model SequenceEnrollment {
+  id String @id @default(cuid())
+
+  sequenceId String   @map("sequence_id")
+  sequence   Sequence @relation(fields: [sequenceId], references: [id], onDelete: Cascade)
+
+  contactId String  @map("contact_id")
+  contact   Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  // How many steps have been dealt with (enqueued or skipped). Advanced in the
+  // SAME transaction that enqueues the Message, under a row lock — that is what
+  // makes the evaluator idempotent.
+  currentStep Int @default(0) @map("current_step")
+
+  // Not before this. Always an UTC instant written by the application.
+  nextRunAt DateTime @map("next_run_at")
+
+  status        EnrollmentStatus      @default(ACTIVE)
+  stoppedReason EnrollmentStopReason? @map("stopped_reason")
+  stoppedAt     DateTime?             @map("stopped_at")
+
+  stepsEnqueued Int @default(0) @map("steps_enqueued")
+  stepsSkipped  Int @default(0) @map("steps_skipped")
+
+  // "campaign" (auto-enrolled from a send) or "manual".
+  source String @default("manual") @db.VarChar(16)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([sequenceId, contactId])
+  // The evaluator's one hot query: ACTIVE and due.
+  @@index([status, nextRunAt])
+  @@index([contactId])
+  @@map("sequence_enrollments")
 }

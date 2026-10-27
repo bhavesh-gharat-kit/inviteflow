@@ -23,11 +23,14 @@
  *                     means the stale-claim reclaim, the rate budget and any
  *                     changed settings are re-read roughly once a minute.
  *   WORKER_IDLE_MS    pause when the queue is empty (default 5000)
+ *   SEQUENCE_INTERVAL_MS  how often the follow-up evaluator runs (default 60000).
+ *                     It only ENQUEUES; the dispatcher in this same loop sends.
  */
 import 'dotenv/config'
 import { prisma } from '@/lib/prisma'
 import { describeDispatch, dispatchChunk, type DispatchResult } from '@/lib/sending/dispatcher'
 import { getThrottle, staleClaimMinutes } from '@/lib/sending/throttle'
+import { describeSequenceRun, runSequences } from '@/lib/sequences/evaluator'
 
 function envInt(name: string, fallback: number): number {
   const n = Number.parseInt(process.env[name] ?? '', 10)
@@ -36,6 +39,9 @@ function envInt(name: string, fallback: number): number {
 
 const CHUNK_MS = envInt('WORKER_CHUNK_MS', 60_000)
 const IDLE_MS = envInt('WORKER_IDLE_MS', 5_000)
+const SEQUENCE_MS = envInt('SEQUENCE_INTERVAL_MS', 60_000)
+/** The evaluator is quick; this just bounds a pathological backlog so dispatch is never starved. */
+const SEQUENCE_BUDGET_MS = 20_000
 /** Longest pause between chunks, so a settings change is picked up promptly. */
 const MAX_WAIT_MS = 60_000
 const SMTP_BACKOFF_MS = 30_000
@@ -104,8 +110,22 @@ async function main(): Promise<void> {
   )
 
   let quietLogged = ''
+  let lastSequenceRun = 0
 
   while (!shuttingDown) {
+    // The second loop: decide who is owed a follow-up and enqueue it, so the
+    // dispatch below can pick it up in the same pass. Same function the
+    // /api/cron/sequences route calls; a failure here must not stop sending.
+    if (Date.now() - lastSequenceRun >= SEQUENCE_MS) {
+      lastSequenceRun = Date.now()
+      try {
+        const run = await runSequences({ budgetMs: SEQUENCE_BUDGET_MS })
+        if (run.enrolled + run.examined + run.stoppedBySweep + run.errors > 0) console.info(`[worker] ${describeSequenceRun(run)}`)
+      } catch (err) {
+        console.error('[worker] sequence evaluator threw:', err)
+      }
+    }
+
     let result: DispatchResult
     try {
       result = await dispatchChunk({ budgetMs: CHUNK_MS, abort })

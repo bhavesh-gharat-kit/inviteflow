@@ -3,7 +3,7 @@
 Bulk email campaigns and event invitations — hackathon invites to colleges, cricket
 tournament invites to teams, webinar announcements, or a plain email blast.
 
-Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0–6 are complete** (see below).
+Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0–7 are complete** (see below).
 Per-phase build prompts: [docs/PHASE-PROMPTS.md](docs/PHASE-PROMPTS.md).
 
 This is a separate product from the Python outreach pipeline in
@@ -256,7 +256,36 @@ the `.ics` was validated by a strict RFC 5545 parser but **not opened in a real 
 client**, and under the `local` storage provider an invitee's upload is web-reachable, which
 needs fixing before this is public.
 
-Not yet built: sequences, reports, bounce handling. The sidebar shows these with a `P<n>`
+## What phase 7 built
+
+Automated follow-ups — "remind everyone who hasn't responded after 3 days".
+
+- **Sequences** (`/sequences`) — ordered steps, each with *days after the previous mail*, a
+  condition (always / hasn't opened / hasn't clicked / hasn't responded to the event) and a
+  template. A cap on follow-ups per contact (max 5) applies whatever the steps say. A new
+  sequence is **off** until someone switches it on.
+- **Enrolment** — automatic for everyone a chosen campaign actually sends to, or by hand from a
+  list. A contact is enrolled in a given sequence at most once, ever.
+- **The evaluator** ([`src/lib/sequences/evaluator.ts`](src/lib/sequences/evaluator.ts)) finds
+  due enrolments, checks the stop conditions and the step's condition against tracking and RSVP
+  state, and **enqueues** `Message` rows. It sends nothing: the phase 4 dispatcher does, with its
+  quiet hours, throttle and send-time suppression check. Same two runners as the dispatcher —
+  `npm run worker` (runs the evaluator every `SEQUENCE_INTERVAL_MS`, default 60 s) and
+  `/api/cron/sequences`.
+- **Stops, with the reason recorded** — unsubscribed, suppressed, bounced, delivery failed,
+  responded to the event, sequence finished, follow-up limit reached, contact removed, or stopped
+  by a person.
+- **Idempotent.** Each enrolment is handled in one transaction under a row lock that enqueues and
+  advances together, so running the evaluator twice (or three at once) cannot enqueue a step twice.
+
+```bash
+curl -X POST https://your-host/api/cron/sequences -H "x-cron-secret: $CRON_SECRET"
+```
+
+Decisions, the verification (including a negative control) and the known limits are in
+[docs/PLAN.md §9h](docs/PLAN.md). Re-run it with `scripts/qa/phase7-check.ts`.
+
+Not yet built: reports and bounce handling (phase 8). The sidebar shows these with a `P<n>`
 badge for the phase they arrive in.
 
 ---

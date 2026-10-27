@@ -283,7 +283,7 @@ src/app
       campaigns · campaigns/new · campaigns/[id]                  [built, phase 4]
       campaigns/[id]/preview · campaigns/[id]/edit            [built, phase 4]
       events · events/new · events/[id] · events/[id]/edit    [built, phase 6]
-      sequences
+      sequences · sequences/new · sequences/[id] · sequences/[id]/edit   [built, phase 7]
       reports
   forbidden                                      [built]
   rsvp/[token]                        public, tokenized — a route handler (GET renders,
@@ -294,7 +294,8 @@ src/app
   api/**                              CRUD, all behind requirePermission()
   api/campaigns/**                    CRUD + launch/actions/progress [built, phase 4]
   api/cron/dispatch                   sender chunk   (CRON_SECRET)  [built, phase 4]
-  api/cron/sequences                  follow-up pass (CRON_SECRET)
+  api/cron/sequences                  follow-up pass (CRON_SECRET)  [built, phase 7]
+  api/sequences/** · [id]/active · [id]/enrol · [id]/enrolments/[eid]/stop   [built, phase 7]
   api/t/o/[token] · api/t/c/[token]/[slug]               [built, phase 5]
   api/t/u/[token] · api/t/u/[token]/resubscribe          [built, phase 5 — the List-Unsubscribe POST target]
   api/events/** · api/events/[id]/responses/export       [built, phase 6]
@@ -311,6 +312,7 @@ src/lib
   sending/suppression.ts                                  [built, phase 2 — phase 4's dispatcher calls it]
   tracking/{tokens,links,service}.ts                      [built, phase 5]
   events/{rsvp,ics,form-schema,service,export,public-page,rate-limit}.ts   [built, phase 6]
+  sequences/{decide,evaluator,service}.ts · cron-auth.ts   [built, phase 7]
 src/proxy.ts                          page guard (Next 16's name for middleware) [built]
 src/utils/upload/                     ported from reliableverify                 [built]
 scripts/create-user.ts                CLI account creation                       [built]
@@ -330,7 +332,7 @@ scripts/worker.ts                     VPS long-running runner                   
 | 4 | ~~Campaigns, the MySQL queue, `dispatchChunk()` + both runners, throttle, preview/confirm/pause~~ — **done** | 5 d |
 | 5 | ~~Open/click tracking, unsubscribe page + one-click headers~~ — **done** (+ per-campaign engagement stats, resubscribe, preview warnings) | 2 d |
 | 6 | ~~Events, tokenized RSVP pages, form schema, responses dashboard, .ics, exports~~ — **done** (+ a no-JavaScript public page, per-token/per-IP rate limiting, manual waitlist promotion) | 4 d |
-| 7 | Follow-up sequences | 2 d |
+| 7 | ~~Follow-up sequences~~ — **done** (+ stop sweeps, a hard follow-up ceiling, per-step hidden campaigns, a QA harness with a negative control) | 2 d |
 | 8 | Reports dashboard, IMAP bounce poller, Docker Compose + Vercel deploy docs | 3 d |
 
 Ready-to-paste session prompts for each phase, with the model to use, are in
@@ -681,6 +683,53 @@ phase 4 and a scripted harness (`scripts/qa/phase6-{setup,check,teardown}.ts`).
   **port 3307** (`DATABASE_URL` in `.env`). Nothing in the code depends on either version — the
   queue still avoids `SKIP LOCKED` per §9e — but the phase 2 timings were taken on the older
   box and were not re-measured.
+
+## 9h. Decisions taken while building phase 7
+
+The failure mode this phase exists to prevent is emailing someone five times, so every
+decision below is about *not* doing that. Verified by `scripts/qa/phase7-check.ts` against
+the real dispatcher and a local SMTP sink (see the end of this section).
+
+| Decision | Why |
+|---|---|
+| **The evaluator only enqueues.** `runSequences()` inserts `Message` rows and advances state; the phase 4 dispatcher sends, paces, honours quiet hours/throttle and re-checks suppression at send time. | One sender, one set of limits. Two runners call it: `scripts/worker.ts` (every `SEQUENCE_INTERVAL_MS`, default 60 s, *before* each dispatch chunk) and `/api/cron/sequences` (same `CRON_SECRET` check, extracted to `lib/cron-auth.ts`). |
+| **Idempotency = row lock + same-transaction advance.** Per enrolment: `SELECT … FOR UPDATE` re-checking `ACTIVE AND next_run_at <= ?`, decide from fresh state, insert the Message, advance `currentStep`/`nextRunAt` (or stop), commit. | A second evaluator waits on the lock, then finds the first one's advance and does nothing. No instant exists where the message is queued but the step has not moved. |
+| **Transaction is `READ COMMITTED`.** | Found by the first test run: at MariaDB's default `REPEATABLE READ` the Message insert failed with error 1020 ("record has changed since last read") once the dispatcher touched the table. Under a row lock every statement should see the latest committed state anyway. |
+| **Each step sends through a hidden follow-up `Campaign`** (`isFollowUp`, one per step, created lazily, kept in sync with the step's template/event/sender). | `Message` is unique on `(campaignId, contactId)` and only campaign messages are claimed. This gives the *database* a second backstop against a double enqueue, and the dispatcher needs no changes beyond one line: it never marks a follow-up campaign `COMPLETED`. Hidden from `/campaigns`. |
+| **One enrolment per (sequence, contact), ever** — unique key, no partial index. | MySQL has no partial unique indexes, so "never two *active* enrolments" is enforced by making a second row of any kind impossible. Cost: a contact who finished a sequence cannot be re-enrolled in it; make a new sequence. Enrolling a list twice adds nobody the second time. |
+| **Auto-enrolment is driven from `Message` rows**, not a hook in the dispatcher: every `SENT`, non-diverted message of the sequence's campaign sent *since the sequence was created*, with step 1's offset measured from that message's real `sentAt`. | Idempotent (the unique key swallows a repeat), no change to the sender, and switching a sequence on next month never reminds people about last month's campaign. Test-mode diversions are excluded: the real contact received nothing. |
+| **Offsets count from when the previous mail was *sent*.** `nextRunAt` is only a lower bound; the decision re-checks `sentAt + offsetDays`. | A reminder "3 days later" must not arrive 3 days after the queue entry when the throttle held the original back for two. |
+| **One follow-up in flight per enrolment.** While the previous follow-up is `PENDING`/`CLAIMED` the enrolment is deferred 5 minutes. | A throttle backlog must not let step 2 queue behind step 1 and arrive in the same hour. Side effect to know: a 0-day step 2 runs ≥ 5 min after step 1 is *sent*, not instantly. |
+| **Condition false ⇒ the step is *skipped*, not the sequence stopped.** | A later `ALWAYS` step may still apply. `NO_OPEN`/`NO_CLICK` look at the whole thread (source campaign + earlier follow-ups). `NO_RSVP` with no event to check is skipped: a reminder that cannot tell whether it is needed is not sent. |
+| **Stop checks happen twice at enqueue time, and again at send time.** (1) Two set-based `UPDATE … JOIN` sweeps at the start of every run stop any active enrolment whose contact is suppressed or whose invitation is answered — for *all* sequences, switched on or not; (2) `decide()` re-checks under the row lock immediately before inserting; (3) the dispatcher re-checks suppression before each SMTP send. | Each layer was exercised separately in the QA run: an unsubscribe *after* enqueue was `SKIPPED: suppressed` by the dispatcher; one *before* the next step was `STOPPED / UNSUBSCRIBED` by the evaluator. |
+| **Stop reasons:** `UNSUBSCRIBED`, `SUPPRESSED`, `BOUNCED`, `DELIVERY_FAILED`, `RSVP`, `FINISHED`, `MAX_FOLLOWUPS`, `CONTACT_UNAVAILABLE`, `MANUAL`. | `BOUNCED` is the suppression reason, so phase 8's IMAP poller needs no change here. `DELIVERY_FAILED` = the last follow-up failed permanently or ran out of retries; sending the next one into the same address is how a mailbox gets flagged. |
+| **Hard ceilings** in validation *and* the evaluator: ≤ 5 steps, `maxFollowUps` ≤ 5, offset ≤ 90 days. | The form is not the only way to POST a sequence. |
+| **A sequence is created OFF; steps and scope are editable only while off; pausing also pauses its step campaigns.** | Editing under live enrolments moves people to different steps. Pausing stops *already queued* follow-ups from leaving too (the dispatcher re-reads campaign status before each send). Switching on and enrolling need `campaigns.send`. |
+| **Follow-ups use priority 50** (the dispatcher claims lower first). | Reminders are time-sensitive and few; the column was reserved for this in phase 4. |
+
+**Verified** (`npx tsx scripts/qa/phase7-check.ts`, 19 assertions, real dispatcher + SMTP sink):
+a 2-step 0-day sequence enqueued step 1 for all 6, a second run immediately after enqueued **0**
+(follow-up messages 6→6, `max_per_contact = 1`), then step 2 went to exactly the 4 non-openers
+(2 skipped, opened through the real tracking path) and the sink saw the openers 2 times and
+everyone else 3; enrolling a list twice and a direct duplicate insert were both refused; an
+unsubscribe mid-sequence recorded `STOPPED / UNSUBSCRIBED` for both unsubscribers; an accepted RSVP
+recorded `STOPPED / RSVP`; `maxFollowUps = 1` on a 3-step sequence gave exactly one mail each and
+`MAX_FOLLOWUPS`; three evaluators racing enqueued 6 messages, not 18. **Negative control:** with
+`FOR UPDATE` removed, the same race enqueued 11 and the check failed — so the test can fail.
+
+**Known limits.**
+- The send-time duplicate window from §9e still applies (a worker dying between SMTP accept and the
+  DB write can resend one message); sequences neither widen nor close it.
+- `NO_OPEN` inherits §9f: Apple Mail Privacy Protection marks everyone as an opener, so a `NO_OPEN`
+  step under-sends to those recipients. Prefer `NO_CLICK` / `NO_RSVP` for anything that matters.
+- Deferred enrolments are re-examined every 5 minutes while their previous mail is queued; a
+  multi-hour throttle backlog of 10,000 enrolments costs ~10,000 cheap transactions per 5 minutes.
+- Resuming a sequence paused for days makes every overdue step due at once (the dispatcher still
+  paces them). "Stop on reply" needs the IMAP poller — phase 8.
+- Not tested against a real mailbox, and the cron route was exercised with `curl` (auth, 200 body)
+  but not from an actual Vercel cron.
+
+---
 
 ## 10. Open items
 

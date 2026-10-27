@@ -44,7 +44,8 @@ const EDITABLE: CampaignStatus[] = [CampaignStatus.DRAFT]
 // ---------------------------------------------------------------------------
 
 export async function listCampaigns(query: CampaignListQuery) {
-  const where: Prisma.CampaignWhereInput = {}
+  // Sequence steps send through hidden campaigns of their own; they live on the sequence page.
+  const where: Prisma.CampaignWhereInput = { isFollowUp: false }
   if (query.q) where.name = { contains: query.q }
   if (query.status) where.status = query.status as CampaignStatus
 

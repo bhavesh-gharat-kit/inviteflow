@@ -43,7 +43,8 @@ export const getTemplate = (id: string) => prisma.template.findUnique({ where: {
  * refuses (409) while this is non-zero.
  */
 export async function templateUsageCount(id: string): Promise<number> {
-  return prisma.campaign.count({ where: { templateId: id } })
+  const [campaigns, steps] = await Promise.all([prisma.campaign.count({ where: { templateId: id } }), prisma.sequenceStep.count({ where: { templateId: id } })])
+  return campaigns + steps
 }
 
 function nameTaken(err: unknown) {

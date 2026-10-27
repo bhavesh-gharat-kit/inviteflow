@@ -142,6 +142,22 @@ export const SETTING_SPECS = {
     label: 'Max per minute to one domain',
     help: 'Protects inbox placement when a list is heavy on one provider (e.g. gmail.com).',
   },
+  sendMaxAttempts: {
+    type: 'int',
+    env: 'SEND_MAX_ATTEMPTS',
+    default: '3',
+    group: 'send',
+    label: 'Attempts before giving up',
+    help: 'A retryable SMTP error (temporary failure, dropped connection) is retried with exponential backoff until this many attempts have been used.',
+  },
+  sendTimezone: {
+    type: 'string',
+    env: 'TZ',
+    default: 'Asia/Kolkata',
+    group: 'send',
+    label: 'Sending timezone',
+    help: 'Quiet hours and the hourly/daily rate buckets are measured in this zone, so they mean the same thing on a VPS in IST and on a serverless host running UTC.',
+  },
 
   // ─── Organisation / email branding ─────────────────────────────────────────
   orgName: { type: 'string', default: 'Kumarinfotech', group: 'org', label: 'Organisation name' },

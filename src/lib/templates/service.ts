@@ -38,14 +38,12 @@ export async function listTemplates(query: { q?: string; page: number }) {
 export const getTemplate = (id: string) => prisma.template.findUnique({ where: { id } })
 
 /**
- * How many campaigns reference this template. There is no Campaign model yet
- * (phase 4), so nothing can use one; phase 4 replaces this body with
- * `prisma.campaign.count({ where: { templateId: id } })` and delete starts
- * refusing automatically.
+ * How many campaigns reference this template. Deleting a template a campaign
+ * points at would destroy the record of what was actually sent, so delete
+ * refuses (409) while this is non-zero.
  */
 export async function templateUsageCount(id: string): Promise<number> {
-  void id
-  return 0
+  return prisma.campaign.count({ where: { templateId: id } })
 }
 
 function nameTaken(err: unknown) {

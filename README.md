@@ -3,7 +3,7 @@
 Bulk email campaigns and event invitations — hackathon invites to colleges, cricket
 tournament invites to teams, webinar announcements, or a plain email blast.
 
-Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0–3 are complete** (see below).
+Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0–4 are complete** (see below).
 Per-phase build prompts: [docs/PHASE-PROMPTS.md](docs/PHASE-PROMPTS.md).
 
 This is a separate product from the Python outreach pipeline in
@@ -53,6 +53,7 @@ printing it. Sign in, change the password when prompted, then delete that file.
 | `npm run db:studio` | Prisma Studio |
 | `npm run db:seed` | Create the first admin, if none exists |
 | `npm run user:create -- --email a@b.com --name "A B" --role MANAGER` | Create an account from the CLI |
+| `npm run worker` | The sending runner (VPS). Long-running loop over `dispatchChunk()`; SIGTERM finishes the current message and releases the rest of its claim |
 
 ---
 
@@ -122,18 +123,74 @@ upload provider serves stored import files from `public/`.
   with a warning. Rendering happens at **send time**, never as pre-generated files.
   Rules and verification: [docs/PLAN.md §9d](docs/PLAN.md).
 
-Not yet built: campaigns, the send queue, tracking, events/RSVP, sequences. The
-sidebar shows these with a `P<n>` badge for the phase they arrive in.
+## What phase 4 built
+
+The sending engine. This is the phase the architecture exists for.
+
+- **Campaigns** (`/campaigns`) — create (name, template, one or more lists, attachments,
+  from/reply-to, send now or schedule), edit while a draft, duplicate-free launch, delete.
+  Live progress on the list: sent / failed / skipped / remaining per campaign, computed from
+  the queue rows rather than a counter column.
+- **The preview screen** (`/campaigns/[id]/preview`) — the only route to a send. Final
+  recipient count, every contact that was dropped and why (suppressed / already queued / no
+  address / invalid / archived) with examples, one **fully rendered sample** against a real
+  recipient in send mode, the throttle that will be used, and an estimated completion time
+  that honours the delay, the hourly and daily caps *and* quiet hours. Problems that make a
+  send wrong are blockers; tags that have no value until phases 5–6 are warnings you accept
+  by confirming.
+- **The confirmation modal** — the recipient **count** has to be typed in full. Successor to
+  the Python pipeline's `Type "SEND" to proceed`, and re-checked server-side against a
+  freshly resolved audience, so a stale preview cannot authorise a send.
+- **Live campaign view** — progress bar, sent/failed/remaining, current rate, the rate-limit
+  ledger, the recent failure list, and working **Pause / Resume / Cancel**. Resume continues
+  exactly where it stopped; nothing is re-sent, because every `Message` row carries its own
+  state.
+- **The queue** — `Message` is unique on `(campaignId, contactId)`. That one constraint is
+  the backbone of never sending twice.
+- **[`src/lib/sending/dispatcher.ts`](src/lib/sending/dispatcher.ts)** — `dispatchChunk()`.
+  Reclaims stale claims, activates due schedules, checks the rate budget, claims a batch with
+  one atomic `UPDATE`, opens **one** SMTP connection (reconnecting every `sendBatchSize`),
+  re-checks suppression and renders per contact immediately before each send, records
+  `SENT`/`FAILED`/`SKIPPED`, increments `SendCounter`, retries temporary SMTP errors with
+  exponential backoff, and stops cleanly when its time budget runs out — leaving the rest
+  `PENDING`.
+- **Two runners, no second implementation** — [`scripts/worker.ts`](scripts/worker.ts)
+  (`npm run worker`, for a VPS) and
+  [`/api/cron/dispatch`](src/app/api/cron/dispatch/route.ts) (`budgetMs ≈ 50 s`,
+  `maxDuration = 60`, `CRON_SECRET` header, JSON summary).
+- **Test mode** — when `sendTestMode` is on, a campaign delivers only to `sendTestEmails`.
+  The real audience is never touched; each message records the intended recipient and where
+  it actually went.
+- **Attachments** — pulled from storage via `src/utils/upload` and attached to every email in
+  the campaign (the proposal-PDF case).
+
+Measured results — crash recovery, concurrent runners, pause/resume, the hourly cap, the
+cron endpoint's auth, mid-campaign unsubscribes and retry backoff, each checked against a
+local SMTP server's own log — are in [docs/PLAN.md §9e](docs/PLAN.md), along with the
+decisions and the known limits. One of those is worth repeating: raw SQL in this codebase
+must use `UTC_TIMESTAMP()`, never `NOW()`, because Prisma stores UTC while MySQL's `NOW()`
+answers in the session time zone.
+
+Not yet built: tracking, unsubscribe, events/RSVP, sequences. The sidebar shows these with a
+`P<n>` badge for the phase they arrive in.
 
 ---
 
-## Architecture notes worth knowing before phase 4
+## Architecture notes
 
-**The send queue must work on both a VPS and Vercel.** A 10,000-recipient campaign cannot
+**The send queue works on both a VPS and Vercel.** A 10,000-recipient campaign cannot
 be one long SMTP session inside a serverless function, so the queue lives in MySQL and
 sending is claim-based: one `dispatchChunk()` function, called either by a long-running
 `scripts/worker.ts` on a VPS (production) or by `/api/cron/dispatch` on Vercel
 (demo/staging). There is no second implementation to keep in sync.
+
+**Running the sender.** On a VPS, `npm run worker` under pm2 or systemd
+(`pm2 start npm --name inviteflow-worker -- run worker`). Anywhere else, have something
+call the endpoint once a minute:
+
+```bash
+curl -X POST https://your-host/api/cron/dispatch -H "x-cron-secret: $CRON_SECRET"
+```
 
 **Dev MariaDB is 10.4, which has no `SELECT ... SKIP LOCKED`.** The queue claims rows with
 an atomic `UPDATE ... LIMIT` instead. Do not introduce `SKIP LOCKED`.

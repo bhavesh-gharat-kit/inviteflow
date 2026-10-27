@@ -278,7 +278,9 @@ src/app
       contacts · contacts/[id] · lists · lists/[id]           [built, phase 2]
       import · import/new · import/[id] · suppression         [built, phase 2]
       templates · templates/new · templates/[id]              [built, phase 3]
-      campaigns/[id] · events/[id] · sequences
+      campaigns · campaigns/new · campaigns/[id]                  [built, phase 4]
+      campaigns/[id]/preview · campaigns/[id]/edit            [built, phase 4]
+      events/[id] · sequences
       reports
   forbidden                                      [built]
   rsvp/[token]                        public, tokenized
@@ -286,7 +288,8 @@ src/app
   api/auth/[...nextauth]                         [built]
   api/auth/change-password                       [built]
   api/**                              CRUD, all behind requirePermission()
-  api/cron/dispatch                   sender chunk   (CRON_SECRET)
+  api/campaigns/**                    CRUD + launch/actions/progress [built, phase 4]
+  api/cron/dispatch                   sender chunk   (CRON_SECRET)  [built, phase 4]
   api/cron/sequences                  follow-up pass (CRON_SECRET)
   api/t/o/[token] · api/t/c/[token]/[slug]
   api/rsvp/[token]
@@ -295,7 +298,8 @@ src/lib
   users.ts · audit.ts · audit-query.ts · passwords.ts    [built, phase 1]
   validation/                                            [built]
   sending/smtp.ts · sending/system-emails.ts             [built, phase 1]
-  sending/{dispatcher,throttle}.ts
+  sending/{dispatcher,throttle,audience,attachments}.ts   [built, phase 4]
+  campaigns/{service,form-options}.ts                     [built, phase 4]
   templates/{render,tags,service,starter,contact-options}.ts   [built, phase 3]
   contacts/{import,file-reader,mapping,upload,identity,query,service,lists,export}.ts   [built, phase 2]
   sending/suppression.ts                                  [built, phase 2 — phase 4's dispatcher calls it]
@@ -303,7 +307,7 @@ src/lib
 src/proxy.ts                          page guard (Next 16's name for middleware) [built]
 src/utils/upload/                     ported from reliableverify                 [built]
 scripts/create-user.ts                CLI account creation                       [built]
-scripts/worker.ts                     VPS long-running runner
+scripts/worker.ts                     VPS long-running runner                    [built, phase 4]
 ```
 
 ---
@@ -316,7 +320,7 @@ scripts/worker.ts                     VPS long-running runner
 | 1 | ~~Users, roles, middleware guards, audit log, forced password change~~ — **done** (+ Settings screen and the transactional SMTP mailer) | 2 d |
 | 2 | ~~Contacts, lists, CSV/XLSX import with mapping + dry-run, suppression~~ — **done** (+ undoable import batches, CSV export) | 3 d |
 | 3 | ~~Templates, merge-tag renderer, live preview, send-test~~ — **done** | 2 d |
-| 4 | **Campaigns + queue + dispatcher + both runners + throttle + preview/confirm/pause** | 5 d |
+| 4 | ~~Campaigns, the MySQL queue, `dispatchChunk()` + both runners, throttle, preview/confirm/pause~~ — **done** | 5 d |
 | 5 | Open/click tracking, unsubscribe page + one-click headers | 2 d |
 | 6 | Events, tokenized RSVP pages, form schema, responses dashboard, .ics, exports | 4 d |
 | 7 | Follow-up sequences | 2 d |
@@ -327,6 +331,10 @@ Ready-to-paste session prompts for each phase, with the model to use, are in
 
 Phase 4 is the one that matters — everything else is CRUD around it. A usable system
 exists at the end of phase 4; phase 6 is what makes it an *invitation* platform.
+
+Phase 4 is now in. The platform can send a campaign end to end on a VPS or on a
+serverless host from the same `dispatchChunk()`; what is still missing before a real
+10k send is tracking and unsubscribe (phase 5) and bounce handling (phase 8).
 
 ---
 
@@ -442,6 +450,69 @@ Counts for the real file: 21,497 created (10,586 with no email), 63 duplicate-in
 - **Real email:** a test mail sent through `smtp.ts` is `multipart/alternative` with `text/plain; charset=utf-8` and `text/html; charset=utf-8` parts; Hindi decodes correctly in subject, HTML and text. The mail host in Settings has no password yet, so this was sent to a **local SMTP sink** (settings pointed at it temporarily, then restored) — the transport, MIME structure and encoding are real, delivery to a real inbox is not proven.
 - **Blank organisation:** renders `Dear Team,` / `नमस्ते टीम,` and the subject fallbacks, in preview and in the sent mail.
 - **Hostile contact** (`<script>alert(1)</script>` as organisation, `<img onerror>` as city, `javascript:` website): inert in the HTML body of the preview and of the sent mail; the plain-text part carries the literal text, unescaped, as intended.
+
+## 9e. Decisions taken while building phase 4
+
+| Decision | Why |
+|---|---|
+| **One `dispatchChunk()`, two thin runners** (`scripts/worker.ts`, `/api/cron/dispatch`) | The brief's central constraint. Each runner is ~60 lines of "when do I call it again"; every decision about claiming, throttling, rendering, sending and recording lives in the dispatcher, so VPS and serverless cannot drift. `RUNNER_MODE` stays documentation. |
+| **The claim is a single-table `UPDATE … ORDER BY priority, id LIMIT n`**, then `SELECT … WHERE claimed_by = ?` | Atomic on MariaDB 10.4 with no `SKIP LOCKED`. Two runners racing take row locks in the same order, so they serialise instead of deadlocking, and the loser re-evaluates `status = 'PENDING'` against committed rows and walks past what the winner took. `claimed_by` carries a fresh UUID per chunk, so the follow-up SELECT returns exactly that chunk. |
+| **Campaign filtering happens via `campaign_id IN (…)`, not a JOIN** | MySQL forbids `ORDER BY … LIMIT` on a multi-table `UPDATE`. The set of `SENDING` campaigns is tiny, so the dispatcher reads it first and passes the ids in. Pausing a campaign drops it out of that list, which is exactly the "stop claiming for that campaign" the plan asks for. |
+| **`UTC_TIMESTAMP(3)` in raw SQL, never `NOW()`** | Prisma writes every `DateTime` in UTC; MySQL's `NOW()` answers in the *session* zone. The dev box runs `time_zone = SYSTEM` (IST), so `next_attempt_at <= NOW(3)` was 5½ hours ahead of the stored value and **silently skipped the retry backoff** — a failed message was retried on the very next chunk. Caught by the retry test, not by review. It would have passed unnoticed on a UTC server. (The same pattern is still in phase 2's list-duplication query.) |
+| **Pause never releases a claim; the runner holding it does** | Flipping rows back to `PENDING` from the pause action would let a second runner claim a row the first one is about to put on the wire. Instead the dispatcher re-reads the campaign's status before every send and releases its own claim. Measured cost: one indexed query per message. |
+| **Live progress is derived from `GROUP BY status`, never from counter columns** | Two runners incrementing a `sentCount` column is exactly where drift comes from. `Campaign.totalRecipients` is stored because it is an immutable fact — the number a human had to type — and everything else is one grouped query. |
+| **The whole enqueue is one transaction** | A runner sees a campaign as `SENDING` only once every `Message` row exists, so "half-launched" is not a state that can be observed. 21k rows is ~11 `createMany` statements; the transaction timeout is raised to 180 s. `skipDuplicates` plus the `(campaignId, contactId)` unique key means a retried or double-clicked launch cannot add anyone twice. |
+| **`confirmCount` is re-checked against a freshly resolved audience** | The typed count is the successor to `Type "SEND" to proceed`, and typing a number proves it was read. Re-resolving on the server means a preview tab left open while someone unsubscribes cannot authorise the old number — the launch is refused and reports the new one. |
+| **One scan serves the preview and the launch** (`lib/sending/audience.ts`) | Same reasoning as phase 2's import: a preview computed by different code than the commit will eventually disagree with it. Every contact lands in exactly one bucket, so the counts sum to the distinct contacts across the lists. |
+| **Suppression is re-checked immediately before each send, against the contact's *current* address** | The gap between enqueue and send is the whole point of a queue. Verified: 5 contacts unsubscribed mid-campaign were recorded `SKIPPED` and never reached the SMTP server. |
+| **Unknown / malformed / unsafe-URL tags block; "no value yet" tags only warn** | An unknown tag is a typo and is caught once, at launch, against the template's discovered variables. `unsafe_url` depends on contact data, so it is a per-message `FAILED`. `{{event.name}}`, `{{rsvp_url}}` and `{{unsubscribe_url}}` have no value until phases 5–6: those render empty and are listed on the preview screen, where the typed-count confirmation is what accepts them. Hard-blocking them would have made the starter template unlaunchable. |
+| **Test mode diverts at send time and records it per message** | `Campaign.isTestMode` is captured at launch so the record says what the send was, and the live `sendTestMode` setting is read again per message, so turning it on mid-campaign diverts the remainder. `Message.email` keeps the real recipient, `Message.divertedTo` records where it actually went, the subject is prefixed `[TEST]`, and `X-InviteFlow-Intended-Recipient` carries the original. |
+| **The hour/day budget is re-read before every send, not once per chunk** | Two runners that both read "300 left" would otherwise send 600. Re-reading costs two indexed lookups per message and makes the cap exact — measured: a cap set 20 above the current count let through exactly 20. |
+| **`SendCounter` is incremented with `INSERT … ON DUPLICATE KEY UPDATE`** | Prisma's `upsert` is a read-then-write and loses increments under concurrency. |
+| **The per-domain-per-minute cap is measured on the address actually being mailed** | It exists to protect the receiving domain, so in test mode that is the test mailbox, not the audience's domains. |
+| **`attempts` is *not* incremented by the stale reclaim** | A worker that died may never have reached the SMTP server; charging it an attempt would eventually fail a message that was never tried. |
+| **A connection-level SMTP error ends the chunk** | Otherwise every remaining claimed row burns an attempt against a dead socket. Per-recipient refusals (5xx) fail just that message; 4xx retries with exponential backoff (1 min → 5 min → 25 min, capped at 2 h). |
+| **`SEND_STALE_CLAIM_MINUTES`** overrides the 10-minute reclaim window from the environment | 10 minutes is the operational value; the env var exists so the reclaim path can be exercised in seconds under test. It is not a user-facing setting. |
+| **Only a `DRAFT` campaign is editable** | Once messages are queued, the template and audience are part of the record of what was sent. Editing them would make that record a lie; duplicate instead. |
+| **Attachments are uploaded before the campaign exists, then linked** | Keeps creating a campaign one step instead of "save a draft, then attach". A row starts with `campaignId = null` and can only be claimed by the person who uploaded it. They are read into memory once per chunk, not once per email. |
+| **Two new settings:** `sendMaxAttempts`, `sendTimezone` | Quiet hours and the rate buckets have to mean the same thing on a VPS in IST and a function running UTC, which they only do if the zone is explicit rather than inherited from the process. |
+
+### Known limits, stated plainly
+
+- **The one window where a message can go out twice** is between the SMTP server accepting it and the `SENT` row being written. The row is written immediately, before the inter-send delay, so the window is a single `UPDATE`; if the process dies inside it, the stale reclaim will send that one message again. Closing it needs a transactional outbox on the SMTP side, which SMTP does not offer.
+- **A settings change reaches a running runner within ~60 s** (the `Settings` cache TTL). Observed directly: two workers sent the same campaign with different `sendTestEmails` values for about a minute after the setting changed. Pause/resume/cancel are *not* affected — those are read from the campaign row on every message.
+- **The claim is deliberately conservative about chunk size.** It assumes 2 s per send until it has measured one, so a 50 s serverless budget claims ~16 rows at a 1 s delay. Under-claiming costs an extra round trip; over-claiming would leave rows idle until released.
+- **`Message.id` is a 32-bit auto-increment** — 2.1 billion messages. Raise it to `BigInt` if that comes into view.
+- **Campaign attachments are read fully into memory** per chunk, bounded by the 15 MB document limit.
+- **Deleting a campaign deletes its `Message` rows**, and with them the record of what was sent to whom. The UI warns for anything past `DRAFT`.
+
+### Verified
+
+Against a purpose-built local SMTP sink (plain TCP, logs one line per accepted
+recipient, so every claim below is checked against the *mail server's* own record and not
+only against the database). 200 QA contacts, `example.test` addresses.
+
+| What | Result |
+|---|---|
+| **200 messages, worker `SIGKILL`ed mid-run, restarted** | At the kill: 29 `SENT`, 25 `CLAIMED` by the dead runner, 146 `PENDING`. The restarted worker reported `reclaimed=25` and drained to **200 `SENT`, 0 `CLAIMED`, 0 rows holding a `claimed_by`, every row `attempts = 1`**. The sink accepted **200 deliveries, 200 distinct recipients, no address and no message id twice**. |
+| **Concurrent runners on one campaign** | Four worker processes raced the same campaign (two started deliberately, two left idling from an earlier test — the logs show them claiming 30/30/30/20 with distinct `claimed_by` ids and overlapping id ranges). Result: **200 rows, 200 distinct contacts, `SUM(attempts) = 200`, zero contacts with more than one `SENT` row**, and 200 distinct recipients at the sink. |
+| **Pause mid-campaign** | Paused at 12 sent / 13 claimed / 175 pending. The holding runner finished its in-flight sends (16) and released the rest: `CLAIMED → 0`, `PENDING → 184`. **`SENT` then stayed at 16 for 18 s and the sink stayed at 16 lines** — sending genuinely stopped. |
+| **Resume** | Continued from 16 and finished at **200 `SENT`, every row `attempts = 1`, 200 distinct recipients at the sink, nothing re-sent**. |
+| **`/api/cron/dispatch` without the secret** | `401 {"error":"Unauthorized"}` for: no header, a wrong secret, a correct-prefix-but-truncated secret, and a bare `GET`. The comparison is constant-time and the route returns `503` if `CRON_SECRET` is unset rather than falling open. |
+| **`/api/cron/dispatch` with the secret** | `200` in 17 s with `{"stop":"chunk-complete","claimed":16,"sent":16,…}` — bounded by `budgetMs = 50_000` at a 1 s delay. `Authorization: Bearer` (Vercel Cron's form) works too, and `?budgetMs=8000` bounded the same chunk to 2. The queue advanced and the rest stayed `PENDING`. |
+| **Hourly cap** | `sendMaxPerHour` set to 20 above the live hour counter: the next chunk claimed exactly `budget 20` (beating its own by-time limit of 29), sent 20, and the following chunk returned `stop=hourly-cap claimed=0 sent=0`. Ledger afterwards: `hour 2026-10-27T08 = 1054` against a cap of `1054` — reached exactly, never exceeded. 164 rows stayed `PENDING`, the campaign stayed `SENDING`, 0 rows `CLAIMED`. |
+| **`SendCounter` scopes** | All three populate: `hour 2026-10-27T08`, `day 2026-10-27`, and per-minute rows such as `domain-minute 2026-10-27T08:18\|example.test = 200`. |
+| **Unsubscribe during a live campaign** | 5 contacts suppressed after launch, while their rows were `PENDING`: all 5 became `SKIPPED` with `error = 'suppressed'` and `sent_at = NULL`, the runner logged "suppressed since enqueue" 5 times, and **none of the 5 addresses appears in the sink log**. The other 195 went out once each. |
+| **Test mode** | 195 recipients, `is_test_mode = 1` captured at launch. The sink received mail **only** for the two test addresses; zero `qa-send-*` addresses. Every row carries `diverted_to`, keeps the real recipient in `email`, subject prefixed `[TEST]`, header `X-InviteFlow-Test-Mode: true` plus `X-InviteFlow-Intended-Recipient`. The `campaign.launch` audit row records `testMode: true` and `confirmedCount: 195`. |
+| **Retryable SMTP failure** | Sink configured to answer `450` for 5 addresses. Pass 1: those rows went `PENDING`, `attempts = 1`, `next_attempt_at` ≈ 60 s out — and the campaign stayed `SENDING` rather than completing while they waited. A later chunk retried them, got `450` again, hit `sendMaxAttempts` (temporarily 2) and marked them `FAILED` with the SMTP response text. Final: 190 `SENT`, 5 `FAILED`. |
+| **Cancel** | 18 sent, 182 `PENDING` → `SKIPPED` with `error = 'campaign cancelled'`, campaign `CANCELLED`. |
+| **Scheduled campaigns** | `SCHEDULED` rows are enqueued at launch and activated by the dispatcher once `scheduledAt` passes (`activated N scheduled campaign(s)` in the log). |
+| **Guards** | `/campaigns`, `/campaigns/new`, `/campaigns/[id]`, `/campaigns/[id]/preview` and `/campaigns/[id]/edit` all `307` to sign-in without a session; every campaign API route answers `401 {"error":"Not signed in"}`. Launch/pause/resume/cancel require `campaigns.send`, create/edit `campaigns.write`. |
+| **`typecheck`, `lint`, `test`, `build`** | All clean — 18 renderer tests still pass, build compiles with no errors or warnings. |
+
+Not verified by clicking: the campaign screens themselves (create form, preview, typed-count
+modal, live view) were exercised through their server functions and API guards, and they
+typecheck, lint and build, but the browser walk-through needs an interactive sign-in.
 
 ## 10. Open items
 

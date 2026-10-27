@@ -21,7 +21,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: '/lists', label: 'Lists', icon: 'ListChecks', permission: 'contacts.read', built: true },
   { href: '/import', label: 'Import', icon: 'Upload', permission: 'contacts.write', built: true },
   { href: '/suppression', label: 'Suppression', icon: 'Ban', permission: 'contacts.read', built: true },
-  { href: '/templates', label: 'Templates', icon: 'FileText', permission: 'templates.read', built: false, phase: 3 },
+  { href: '/templates', label: 'Templates', icon: 'FileText', permission: 'templates.read', built: true },
   { href: '/campaigns', label: 'Campaigns', icon: 'Send', permission: 'campaigns.read', built: false, phase: 4 },
   { href: '/events', label: 'Events & RSVP', icon: 'CalendarCheck', permission: 'events.read', built: false, phase: 6 },
   { href: '/sequences', label: 'Follow-ups', icon: 'Repeat', permission: 'campaigns.read', built: false, phase: 7 },

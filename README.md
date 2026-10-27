@@ -3,7 +3,7 @@
 Bulk email campaigns and event invitations — hackathon invites to colleges, cricket
 tournament invites to teams, webinar announcements, or a plain email blast.
 
-Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0, 1 and 2 are complete** (see below).
+Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0–3 are complete** (see below).
 Per-phase build prompts: [docs/PHASE-PROMPTS.md](docs/PHASE-PROMPTS.md).
 
 This is a separate product from the Python outreach pipeline in
@@ -47,6 +47,7 @@ printing it. Sign in, change the password when prompted, then delete that file.
 | `npm run build` / `start` | Production build / serve |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
+| `npm test` | Unit tests (Node's built-in runner; the template renderer's XSS/fallback suite) |
 | `npm run db:migrate` | Create + apply a migration (dev) |
 | `npm run db:deploy` | Apply migrations (production) |
 | `npm run db:studio` | Prisma Studio |
@@ -108,7 +109,20 @@ Measured numbers and the decisions behind this phase are in
 [docs/PLAN.md §9c](docs/PLAN.md) — including one thing to read before deploying: the local
 upload provider serves stored import files from `public/`.
 
-Not yet built: templates, campaigns, the send queue, tracking, events/RSVP, sequences. The
+## What phase 3 built
+
+- **Templates** (`/templates`) — list, create, edit, duplicate, delete. One template = subject +
+  HTML body + plain-text body (both bodies required; every email is multipart/alternative). A
+  bilingual email is **one** template holding English and Hindi blocks.
+- **Editor** — merge-tag palette that inserts at the cursor, a "tags used" list that flags
+  unknown tags and missing fallbacks, live preview rendered against a real contact you pick,
+  and **Send test to me** (mails only your own address via the saved SMTP settings).
+- **Renderer** ([src/lib/templates/render.ts](src/lib/templates/render.ts)) — hand-written,
+  HTML-escapes by default, `{{tag|fallback}}`, `{{{raw}}}` opt-out, unknown tags render empty
+  with a warning. Rendering happens at **send time**, never as pre-generated files.
+  Rules and verification: [docs/PLAN.md §9d](docs/PLAN.md).
+
+Not yet built: campaigns, the send queue, tracking, events/RSVP, sequences. The
 sidebar shows these with a `P<n>` badge for the phase they arrive in.
 
 ---

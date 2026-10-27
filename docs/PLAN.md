@@ -277,7 +277,7 @@ src/app
       dashboard · users · settings · audit-logs  [built]
       contacts · contacts/[id] · lists · lists/[id]           [built, phase 2]
       import · import/new · import/[id] · suppression         [built, phase 2]
-      templates
+      templates · templates/new · templates/[id]              [built, phase 3]
       campaigns/[id] · events/[id] · sequences
       reports
   forbidden                                      [built]
@@ -295,7 +295,8 @@ src/lib
   users.ts · audit.ts · audit-query.ts · passwords.ts    [built, phase 1]
   validation/                                            [built]
   sending/smtp.ts · sending/system-emails.ts             [built, phase 1]
-  sending/{dispatcher,render,throttle,suppression}.ts
+  sending/{dispatcher,throttle}.ts
+  templates/{render,tags,service,starter,contact-options}.ts   [built, phase 3]
   contacts/{import,file-reader,mapping,upload,identity,query,service,lists,export}.ts   [built, phase 2]
   sending/suppression.ts                                  [built, phase 2 — phase 4's dispatcher calls it]
   events/{rsvp,ics}.ts
@@ -314,7 +315,7 @@ scripts/worker.ts                     VPS long-running runner
 | 0 | ~~Scaffold, Prisma + MySQL, NextAuth, layouts, Settings layer, port `utils/upload`~~ — **done** | 1 d |
 | 1 | ~~Users, roles, middleware guards, audit log, forced password change~~ — **done** (+ Settings screen and the transactional SMTP mailer) | 2 d |
 | 2 | ~~Contacts, lists, CSV/XLSX import with mapping + dry-run, suppression~~ — **done** (+ undoable import batches, CSV export) | 3 d |
-| 3 | Templates, merge-tag renderer, live preview, send-test | 2 d |
+| 3 | ~~Templates, merge-tag renderer, live preview, send-test~~ — **done** | 2 d |
 | 4 | **Campaigns + queue + dispatcher + both runners + throttle + preview/confirm/pause** | 5 d |
 | 5 | Open/click tracking, unsubscribe page + one-click headers | 2 d |
 | 6 | Events, tokenized RSVP pages, form schema, responses dashboard, .ics, exports | 4 d |
@@ -417,6 +418,30 @@ Counts for the real file: 21,497 created (10,586 with no email), 63 duplicate-in
 - **Import runs inside the request.** Fine on a VPS (`maxDuration` is set to 300 s on the routes); on Vercel's shorter limits a 20k-row import would need to move to a background runner like phase 4's.
 - **An invalid email drops the row** (reported with its row number and reason in the preview), rather than importing the contact without an address. Say so if you would rather keep those as email-less contacts.
 - **Removing a suppression needs only `contacts.write`.** It is audited (`suppression.remove`) and the dialog warns for UNSUBSCRIBED / COMPLAINED addresses; make it admin-only if you want a harder gate.
+
+## 9d. Decisions taken while building phase 3
+
+| Decision | Why |
+|---|---|
+| **The renderer is a hand-written scanner** (`lib/templates/render.ts`) | Tags are looked up by name in a fixed table, never evaluated: no `eval`, no `Function`, no engine. Values are inserted once and never re-scanned, so a contact field containing `{{contact.email}}` prints literally rather than leaking another field (tested). |
+| **HTML-escape by default; `{{{raw}}}` is the only opt-out.** Text body and subject are *not* escaped | Escaping the text part would print `&amp;` to the reader. Escapes `& < > " '`, so a value cannot break out of an attribute either. Fallbacks are escaped like values. |
+| **Links are scheme-checked** — `contact.website` and `*_url` render empty in HTML unless the scheme is http / https / mailto / tel (or none) | Escaping does not stop `href="javascript:…"`, and `contact.website` is imported data. Whitespace tricks (`java\tscript:`) are normalised before the check. |
+| **Unknown or malformed tags render as empty and are reported** (`warnings`, one per kind+tag); a blank value with no fallback is reported too (`blank_no_fallback`) | The literal `{{contact.nope}}` can never reach a recipient. An unknown tag ignores its fallback — it is a typo, not a blank field. An explicit empty fallback (`{{x\|}}`) means "blank is fine". |
+| **Event / link tags have two modes.** `preview` (editor, test email): placeholders such as `[Event name]`. `send`: empty + a `missing_value` warning | Placeholders are right for a preview and catastrophic in a real send. Phases 4 and 6 render in `send` mode and should refuse to send a message whose warnings include `missing_value`, `unknown_tag` or `unsafe_url`. |
+| **Subject is flattened to one line** after rendering | A contact field containing CR/LF cannot inject headers. |
+| **Extra tags beyond the brief:** `contact.name / state / email / phone / website`, and `contact.custom.<column>` | Real rows have blank `name`/`phone`, and imported CSV columns live in `customFields`; the palette and fallbacks cover them. |
+| **Preview is rendered server-side from the editor's unsaved text**, shown in an `<iframe sandbox="">` | One renderer, no client/server drift. The empty sandbox disables scripts, so even a deliberate `{{{raw}}}` cannot execute in the editor. |
+| **"Send test to me" mails only the signed-in user's own address**, subject prefixed `[TEST]`, rendered against the contact picked in the preview | The endpoint takes no recipient, so it cannot mail strangers. It sends the editor's current text (no need to save first) through `lib/sending/smtp.ts`. |
+| **Saves are compare-and-set on `version`** | Two people editing one template: the second save is refused with a clear message instead of silently overwriting. |
+| **Delete-in-use is wired but inert**: `templateUsageCount()` returns 0 until phase 4 | There is no `Campaign` model yet. Phase 4 replaces its body with `prisma.campaign.count({ where: { templateId } })`; delete then refuses automatically (the 409 path and message already exist). |
+| **Tests use Node's built-in runner** (`npm test` = `node --import tsx --test`), no new dependency | 18 renderer tests: XSS (script tag, attribute breakout, `javascript:` variants, escaped fallback), fallbacks, text-vs-HTML escaping, unknown/malformed tags, send-mode, IST dates, header injection, Devanagari, no re-scanning. |
+
+### Verified
+
+- **Hindi round trip:** the bilingual starter template stored in MariaDB (all text columns `utf8mb4`) reads back byte-identical, and a `LIKE '%नमस्ते%'` search matches.
+- **Real email:** a test mail sent through `smtp.ts` is `multipart/alternative` with `text/plain; charset=utf-8` and `text/html; charset=utf-8` parts; Hindi decodes correctly in subject, HTML and text. The mail host in Settings has no password yet, so this was sent to a **local SMTP sink** (settings pointed at it temporarily, then restored) — the transport, MIME structure and encoding are real, delivery to a real inbox is not proven.
+- **Blank organisation:** renders `Dear Team,` / `नमस्ते टीम,` and the subject fallbacks, in preview and in the sent mail.
+- **Hostile contact** (`<script>alert(1)</script>` as organisation, `<img onerror>` as city, `javascript:` website): inert in the HTML body of the preview and of the sent mail; the plain-text part carries the literal text, unescaped, as intended.
 
 ## 10. Open items
 

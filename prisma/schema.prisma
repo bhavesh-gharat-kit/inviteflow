@@ -2,6 +2,7 @@
 //
 // Phase 0/1 scope: authentication, roles, settings, audit trail.
 // Phase 2 scope: contacts, lists, suppression, CSV/XLSX import batches.
+// Phase 3 scope: email templates.
 // Templates, campaigns, the send queue, events and sequences land in
 // later phases — see docs/PLAN.md section 5 for the full intended model.
 //
@@ -96,6 +97,7 @@ model User {
   auditLogs       AuditLog[]
   updatedSettings Setting[]
   importBatches   ImportBatch[]
+  templates       Template[]
   suppressions    Suppression[]
 
   createdAt DateTime @default(now()) @map("created_at")
@@ -277,11 +279,11 @@ model ImportBatch {
 
   mapping Json? // header -> platform field, as committed
 
-  listId String?      @map("list_id")
-  list   ContactList? @relation(fields: [listId], references: [id], onDelete: SetNull)
+  listId      String?      @map("list_id")
+  list        ContactList? @relation(fields: [listId], references: [id], onDelete: SetNull)
   // True when this import created `list` itself, so undoing it can remove the
   // (by then empty) list too and leave nothing behind.
-  listCreated Boolean @default(false) @map("list_created")
+  listCreated Boolean      @default(false) @map("list_created")
 
   status ImportStatus @default(UPLOADED)
   error  String?      @db.VarChar(1000)
@@ -321,4 +323,41 @@ model ImportMapping {
   updatedAt       DateTime @updatedAt @map("updated_at")
 
   @@map("import_mappings")
+}
+
+// ============================================================================
+// TEMPLATES
+// ============================================================================
+
+// One template = one email, rendered at SEND time (lib/templates/render.ts), so
+// fixing a typo fixes every unsent message. A bilingual email is ONE template
+// holding both the English and Hindi blocks, not two templates.
+model Template {
+  id   String @id @default(cuid())
+  name String @unique @db.VarChar(150)
+
+  subject  String @db.VarChar(300)
+  htmlBody String @map("html_body") @db.LongText
+  // Required: every campaign email goes out multipart/alternative.
+  textBody String @map("text_body") @db.LongText
+
+  // Merge tags the template uses (discovered on save), e.g. ["contact.city", "unsubscribe_url"].
+  variables Json
+
+  // True when the content contains Devanagari — informational, set on save.
+  isBilingual Boolean @default(false) @map("is_bilingual")
+
+  // Bumped on every save. The editor sends the version it loaded; a mismatch
+  // means someone else saved first, and the save is refused rather than
+  // silently overwriting their work.
+  version Int @default(1)
+
+  updatedById String? @map("updated_by_id")
+  updatedBy   User?   @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([updatedAt])
+  @@map("templates")
 }

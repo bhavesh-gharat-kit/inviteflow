@@ -66,6 +66,7 @@ export async function listCampaigns(query: CampaignListQuery) {
         completedAt: true,
         createdAt: true,
         template: { select: { id: true, name: true } },
+        event: { select: { id: true, name: true } },
         createdBy: { select: { name: true } },
         _count: { select: { lists: true } },
       },
@@ -111,6 +112,9 @@ export async function getCampaign(id: string) {
     where: { id },
     include: {
       template: { select: { id: true, name: true, subject: true, htmlBody: true, textBody: true, variables: true } },
+      event: {
+        select: { id: true, name: true, type: true, slug: true, startsAt: true, endsAt: true, venue: true, city: true, capacity: true, registrationDeadline: true },
+      },
       lists: { include: { list: { select: { id: true, name: true, _count: { select: { members: true } } } } } },
       attachments: { select: { id: true, name: true, size: true, mimeType: true }, orderBy: { createdAt: 'asc' } },
       createdBy: { select: { name: true } },
@@ -139,6 +143,7 @@ function dataFrom(input: CampaignInput) {
   return {
     name: input.name,
     templateId: input.templateId,
+    eventId: input.eventId,
     fromName: input.fromName,
     fromEmail: input.fromEmail,
     replyTo: input.replyTo,
@@ -148,12 +153,14 @@ function dataFrom(input: CampaignInput) {
 }
 
 async function assertListsAndTemplateExist(input: CampaignInput): Promise<void> {
-  const [template, lists] = await Promise.all([
+  const [template, lists, event] = await Promise.all([
     prisma.template.findUnique({ where: { id: input.templateId }, select: { id: true } }),
     prisma.contactList.findMany({ where: { id: { in: input.listIds } }, select: { id: true } }),
+    input.eventId ? prisma.event.findUnique({ where: { id: input.eventId }, select: { id: true } }) : null,
   ])
   if (!template) throw new UserError(400, 'That template no longer exists.')
   if (lists.length !== new Set(input.listIds).size) throw new UserError(400, 'One of those lists no longer exists.')
+  if (input.eventId && !event) throw new UserError(400, 'That event no longer exists.')
 }
 
 export async function createCampaign(actorId: string, input: CampaignInput, req: Request) {
@@ -261,13 +268,14 @@ export interface CampaignPreview {
   warnings: LaunchWarning[]
 }
 
-/** Tags that render empty until later phases supply them. */
-const UNSUPPLIED_TAGS: Record<string, string> = {
-  'event.name': 'events arrive in phase 6',
-  'event.startsAt': 'events arrive in phase 6',
-  'event.venue': 'events arrive in phase 6',
-  rsvp_url: 'tokenized RSVP links arrive in phase 6',
-}
+/**
+ * Tags that only have a value when an event is attached.
+ *
+ * `event.venue` is listed separately below because an event CAN be attached
+ * and still have no venue — an online webinar — which is a blank value, not a
+ * missing feature.
+ */
+const EVENT_TAGS = ['event.name', 'event.startsAt', 'event.venue', 'rsvp_url'] as const
 
 /**
  * Everything the preview screen shows, and exactly what the launch re-checks.
@@ -338,9 +346,29 @@ export async function buildPreview(id: string): Promise<CampaignPreview> {
       message: `The template uses ${unknown.length === 1 ? 'an unknown merge tag' : 'unknown merge tags'}: ${unknown.map((u) => `{{${u}}}`).join(', ')}. Fix the template — these would reach recipients as blanks.`,
     })
   }
-  const unsupplied = tags.filter((t) => t.known && t.path in UNSUPPLIED_TAGS)
-  for (const t of unsupplied) {
-    warnings.push({ message: `{{${t.path}}} has no value yet (${UNSUPPLIED_TAGS[t.path]}) and will render as empty text in every email.` })
+  // Event tags with no event is the one template mistake that silently ruins an
+  // invitation campaign: {{rsvp_url}} renders empty and every recipient gets a
+  // mail telling them to click a link that is not there. A blocker, not a
+  // warning — unlike a blank contact field, there is no reading of this that
+  // is intentional.
+  const needsEvent = tags.filter((t) => t.known && (EVENT_TAGS as readonly string[]).includes(t.path)).map((t) => t.path)
+  if (needsEvent.length > 0 && !campaign.eventId) {
+    blockers.push({
+      code: 'needs-event',
+      message: `The template uses ${needsEvent.map((p) => `{{${p}}}`).join(', ')}, which only have a value when an event is attached. Attach one under Edit, or remove those tags.`,
+    })
+  }
+  if (campaign.event && needsEvent.includes('event.venue') && !campaign.event.venue) {
+    warnings.push({ message: `{{event.venue}} is blank for "${campaign.event.name}" and will render as empty text. Fine for an online event; set a venue otherwise.` })
+  }
+  if (campaign.eventId && !needsEvent.includes('rsvp_url')) {
+    warnings.push({ message: 'An event is attached but the template has no {{rsvp_url}} link, so recipients get no way to respond.' })
+  }
+  if (campaign.event?.registrationDeadline && campaign.event.registrationDeadline.getTime() < Date.now()) {
+    warnings.push({ message: `Registration for "${campaign.event.name}" closed on ${campaign.event.registrationDeadline.toLocaleString('en-IN')}. Every RSVP page in these emails will open read-only.` })
+  }
+  if (campaign.event && campaign.event.startsAt.getTime() < Date.now()) {
+    warnings.push({ message: `"${campaign.event.name}" has already started.` })
   }
 
   // Every campaign email carries the List-Unsubscribe headers regardless, but a
@@ -370,6 +398,11 @@ export async function buildPreview(id: string): Promise<CampaignPreview> {
     // message is being sent, and a made-up one would 404.
     const rendered = renderTemplate(campaign.template, {
       contact: audience.sample,
+      event: campaign.event,
+      // Tokens are minted when a message is actually sent, so the sample shows
+      // the shape of the link with a stand-in. A real one here would be a live
+      // RSVP token for a campaign that has not been launched.
+      rsvpUrl: campaign.eventId ? `${baseUrl}/rsvp/${'x'.repeat(32)}` : null,
       unsubscribeUrl: `${baseUrl}/u/${'x'.repeat(32)}`,
       mode: 'send',
     })

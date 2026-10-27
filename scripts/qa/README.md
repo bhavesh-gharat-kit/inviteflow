@@ -115,3 +115,67 @@ campaign skips it (preview shows `dropped.suppressed = 1`, and the sink log has 
 
 Clean up: `phase5-teardown.ts --yes`, `phase4-teardown.ts --yes`, `phase4-restore.ts`, and
 delete the `appBaseUrl` settings row if you added one.
+
+---
+
+# QA harness — phase 6 (events and tokenized RSVP)
+
+Reproduces the checks recorded in [docs/PLAN.md §9g](../../docs/PLAN.md). Same principle as
+phases 4 and 5: judge the result by what the HTTP server and the SMTP sink actually produced,
+not by what the app's own tables say.
+
+```bash
+# the sink, saving every message in full so the .ics can be read back
+RAW_DIR=/tmp/sink-raw node scripts/qa/smtp-sink.mjs 2525 /tmp/sink.log &
+
+# point SMTP at the sink (backs up the real settings), then the phase 6 fixtures
+npx tsx scripts/qa/phase4-setup.ts --contacts 1
+npx tsx scripts/qa/phase6-setup.ts --contacts 5 --capacity 2 --launch   # prints EVENT_ID=… CAMPAIGN_ID=…
+```
+
+**Run the checks against a production build**, not `next dev`, and on a port you have confirmed
+is running the build you just made (`ss -ltnp`). A stale server on the port makes every result
+meaningless — that happened once during phase 5 and once during phase 6.
+
+```bash
+npm run build && npx next start -p 3121
+# set Settings → Public base URL to http://localhost:3121, then:
+curl -X POST localhost:3121/api/cron/dispatch -H "x-cron-secret: $CRON_SECRET"
+BASE=http://localhost:3121 RAW_DIR=/tmp/sink-raw npx tsx scripts/qa/phase6-check.ts <eventId>
+```
+
+`phase6-check.ts` covers the 404s, what the public page exposes, server-side validation of the
+posted answers, **capacity under concurrent submissions**, changing a response, and the `.ics`.
+The capacity round resets every invitation for the event first, so run it on fixtures, never on
+real data.
+
+For the closed-form check, make a second fixture set whose deadline is already past:
+
+```bash
+npx tsx scripts/qa/phase6-setup.ts --contacts 2 --capacity 5 --deadline-past
+# the campaign cannot send to a closed event usefully, so create the invitations directly
+# and point the check at that event id instead
+```
+
+## The one check worth running twice
+
+Capacity under concurrency is the only claim here that a passing test does not prove by itself
+— a test that cannot fail proves nothing. Confirm it can:
+
+```bash
+# comment out BOTH "FOR UPDATE" clauses in submitRsvp() (lib/events/rsvp.ts), rebuild, re-run
+```
+
+With the event-row lock gone, five simultaneous submissions for a capacity of one all come back
+ACCEPTED. Put it back and exactly one does.
+
+## Clean up
+
+```bash
+npx tsx scripts/qa/phase6-teardown.ts --yes   # campaigns first, then events (eventId is Restrict)
+npx tsx scripts/qa/phase4-teardown.ts --yes
+npx tsx scripts/qa/phase4-restore.ts
+rm -rf public/uploads/documents/rsvp          # invitee uploads are left on disk on purpose
+```
+
+Delete the `appBaseUrl` settings row too if you added one.

@@ -1,7 +1,9 @@
 // lib/sending/system-emails.ts — content for transactional system emails.
 // Pure functions: they build a MailInput, smtp.ts sends it.
 
+import type { InvitationStatus } from '@prisma/client'
 import { getSetting } from '@/lib/settings'
+import { buildIcs, icsFilename } from '@/lib/events/ics'
 import type { MailInput } from '@/lib/sending/smtp'
 
 function esc(value: string): string {
@@ -73,4 +75,134 @@ export async function testEmail(args: { to: string }): Promise<MailInput> {
     ),
     text: 'This is a test email from InviteFlow.\n\nIf you can read it, your SMTP settings work.',
   }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6 — the RSVP confirmation
+// ---------------------------------------------------------------------------
+
+const IST = new Intl.DateTimeFormat('en-IN', { dateStyle: 'full', timeStyle: 'short', timeZone: 'Asia/Kolkata' })
+
+/** "15 November 2026 at 09:30 – 18:00", or just the start when there is no end. */
+function whenText(startsAt: Date, endsAt: Date | null): string {
+  const start = IST.format(startsAt)
+  if (!endsAt) return start
+  const sameDay = startsAt.toDateString() === endsAt.toDateString()
+  const end = sameDay
+    ? new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(endsAt)
+    : IST.format(endsAt)
+  return `${start} – ${end}`
+}
+
+export interface RsvpConfirmationArgs {
+  to: string
+  status: InvitationStatus
+  organisation: string | null
+  name: string | null
+  event: {
+    id: string
+    name: string
+    type: string
+    description: string | null
+    startsAt: Date
+    endsAt: Date | null
+    venue: string | null
+    city: string | null
+    registrationDeadline: Date | null
+  }
+  teamName: string | null
+  participantCount: number | null
+  /** Their own link, so they can change their answer until the deadline. */
+  rsvpUrl: string
+}
+
+/**
+ * The email an invitee gets the moment they submit.
+ *
+ * The .ics rides along on ACCEPTED and WAITLISTED — a waitlisted team still
+ * wants the date in their calendar — and is left off a DECLINED, where a
+ * calendar entry would be noise. `UID` is the invitation id, so a changed
+ * answer replaces the earlier entry in their calendar rather than adding a
+ * second one; `SEQUENCE` is bumped by the attempt count the same way.
+ */
+export async function rsvpConfirmationEmail(args: RsvpConfirmationArgs): Promise<MailInput> {
+  const [orgName, orgContact] = await Promise.all([getSetting('orgName'), getSetting('orgContactEmail')])
+  const who = args.organisation || args.name || 'there'
+  const when = whenText(args.event.startsAt, args.event.endsAt)
+  const where = [args.event.venue, args.event.city].filter(Boolean).join(', ')
+
+  const headline =
+    args.status === 'ACCEPTED'
+      ? `You're confirmed for ${args.event.name}`
+      : args.status === 'WAITLISTED'
+        ? `You're on the waitlist for ${args.event.name}`
+        : `Your response to ${args.event.name}`
+
+  const lead =
+    args.status === 'ACCEPTED'
+      ? `Thank you — your place at <strong>${esc(args.event.name)}</strong> is confirmed.`
+      : args.status === 'WAITLISTED'
+        ? `Thank you. <strong>${esc(args.event.name)}</strong> is at capacity, so you are on the waitlist. We will email you if a place opens up.`
+        : `Thank you for letting us know you cannot attend <strong>${esc(args.event.name)}</strong>.`
+
+  const rows: [string, string][] = [['When', when]]
+  if (where) rows.push(['Where', where])
+  if (args.teamName) rows.push(['Team', args.teamName])
+  if (args.participantCount !== null) rows.push(['Participants', String(args.participantCount)])
+
+  const changeNote = args.event.registrationDeadline
+    ? `You can change your response until ${IST.format(args.event.registrationDeadline)}.`
+    : 'You can change your response using the same link.'
+
+  const html = shell(
+    orgName,
+    `<p>Hi ${esc(who)},</p>
+  <p>${lead}</p>
+  <table style="margin:16px 0;border-collapse:collapse">
+    ${rows.map(([k, v]) => `<tr><td style="padding:4px 12px 4px 0;color:#64748b;vertical-align:top">${esc(k)}</td><td>${esc(v)}</td></tr>`).join('\n    ')}
+  </table>
+  ${args.status === 'DECLINED' ? '' : `<p style="color:#64748b;font-size:13px">A calendar file is attached — open it to add the event to your calendar.</p>`}
+  <p>${esc(changeNote)}<br><a href="${esc(args.rsvpUrl)}">${esc(args.rsvpUrl)}</a></p>
+  ${orgContact ? `<p style="color:#64748b;font-size:12px">Questions? Reply to this email or write to ${esc(orgContact)}.</p>` : ''}`
+  )
+
+  const text = `Hi ${who},
+
+${headline}
+
+${rows.map(([k, v]) => `${k.padEnd(14)}${v}`).join('\n')}
+${args.status === 'DECLINED' ? '' : '\nA calendar file (.ics) is attached.\n'}
+${changeNote}
+${args.rsvpUrl}
+${orgContact ? `\nQuestions? Reply to this email or write to ${orgContact}.` : ''}`
+
+  const attachments =
+    args.status === 'DECLINED'
+      ? []
+      : [
+          {
+            filename: icsFilename(args.event.name),
+            content: buildIcs({
+              // Stable per invitation: a changed answer updates the calendar
+              // entry rather than creating a second one. The domain part is a
+              // convention, not a hostname that has to resolve.
+              uid: `rsvp-${args.event.id}-${Buffer.from(args.to).toString('hex').slice(0, 16)}@inviteflow`,
+              title: args.event.name,
+              description: args.event.description,
+              location: where || null,
+              startsAt: args.event.startsAt,
+              endsAt: args.event.endsAt,
+              // Seconds since the epoch: monotonic, so any later confirmation
+              // is treated as an update to the earlier one.
+              sequence: Math.floor(Date.now() / 1000) % 2_000_000_000,
+              organiser: orgContact ? { name: orgName, email: orgContact } : null,
+              url: args.rsvpUrl,
+            }),
+            // text/calendar with METHOD, which is what makes Gmail and Outlook
+            // show "Add to calendar" rather than a nameless attachment.
+            contentType: 'text/calendar; charset=utf-8; method=PUBLISH',
+          },
+        ]
+
+  return { to: args.to, subject: headline, html, text, attachments }
 }

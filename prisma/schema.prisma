@@ -4,8 +4,10 @@
 // Phase 2 scope: contacts, lists, suppression, CSV/XLSX import batches.
 // Phase 3 scope: email templates.
 // Phase 4 scope: campaigns, the MySQL send queue, rate-limit ledger, attachments.
-// Templates, campaigns, the send queue, events and sequences land in
-// later phases — see docs/PLAN.md section 5 for the full intended model.
+// Phase 5 scope: open/click tracking, unsubscribe tokens.
+// Phase 6 scope: events, tokenized invitations, RSVP responses.
+// Sequences land in a later phase — see docs/PLAN.md section 5 for the full
+// intended model.
 //
 // Target: MySQL / MariaDB. Dev runs MariaDB 10.4, which has no SELECT ... SKIP
 // LOCKED, so the phase-4 queue claims rows with an atomic UPDATE ... LIMIT
@@ -104,6 +106,7 @@ model User {
   campaignsCreated  Campaign[]   @relation("CampaignCreatedBy")
   campaignsLaunched Campaign[]   @relation("CampaignLaunchedBy")
   attachments       Attachment[]
+  events            Event[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -200,6 +203,7 @@ model Contact {
 
   memberships ContactListMember[]
   messages    Message[]
+  invitations Invitation[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -412,9 +416,12 @@ model Campaign {
   templateId String   @map("template_id")
   template   Template @relation(fields: [templateId], references: [id])
 
-  // Phase 6 adds the Event model and turns this into a relation. Kept as a
-  // plain column now so the campaign shape does not change later.
+  // Optional. An attached event is what turns a campaign into an invitation:
+  // {{rsvp_url}} resolves per recipient, and {{event.*}} get their values.
+  // Restrict, not Cascade: deleting an event must not silently delete the
+  // campaigns (and their send history) that invited people to it.
   eventId String? @map("event_id")
+  event   Event?  @relation(fields: [eventId], references: [id], onDelete: Restrict)
 
   status CampaignStatus @default(DRAFT)
 
@@ -461,6 +468,7 @@ model Campaign {
   @@index([status])
   @@index([status, scheduledAt])
   @@index([templateId])
+  @@index([eventId])
   @@index([createdAt])
   @@map("campaigns")
 }
@@ -586,6 +594,14 @@ model Attachment {
   campaignId String?   @map("campaign_id")
   campaign   Campaign? @relation(fields: [campaignId], references: [id], onDelete: Cascade)
 
+  // Set instead of campaignId when an invitee uploaded this file on the public
+  // RSVP page (module "rsvp"). uploadedById is null for those: nobody was
+  // signed in. The two columns are mutually exclusive, which is what keeps an
+  // invitee's roster out of loadCampaignAttachments() and out of
+  // syncCampaignAttachments()'s "claimable" set.
+  rsvpResponseId String?       @map("rsvp_response_id")
+  rsvpResponse   RsvpResponse? @relation(fields: [rsvpResponseId], references: [id], onDelete: Cascade)
+
   uploadedById String? @map("uploaded_by_id")
   uploadedBy   User?   @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
 
@@ -593,6 +609,7 @@ model Attachment {
 
   @@index([campaignId])
   @@index([uploadedById, campaignId])
+  @@index([rsvpResponseId])
   @@map("attachments")
 }
 
@@ -669,4 +686,186 @@ model UnsubscribeToken {
   @@index([campaignId, usedAt])
   @@index([email])
   @@map("unsubscribe_tokens")
+}
+
+// ============================================================================
+// EVENTS & TOKENIZED RSVP  (phase 6)
+// ============================================================================
+//
+// This is the app's first unauthenticated WRITE surface. Everything below is
+// shaped by that:
+//
+//   • `Invitation.token` is the whole authorisation. 24 random bytes from the
+//     OS CSPRNG (lib/tracking/tokens.ts), unique and therefore indexed, never
+//     derived from the contact, the email or an incrementing id. Enumerating
+//     tokens is useless: 192 bits, and a miss is an ordinary 404.
+//   • A token identifies ONE invitation, so the public page can only ever read
+//     that invitee's own row. No contact id, no list, no other response, and no
+//     campaign internals are reachable from it.
+//   • `formSchema` is the contract. The public page renders from it and the API
+//     validates every posted field against it (lib/events/form-schema.ts) — the
+//     posted shape is never trusted.
+
+enum EventType {
+  HACKATHON
+  TOURNAMENT
+  WEBINAR
+  SEMINAR
+  CUSTOM
+
+  @@map("event_type")
+}
+
+enum InvitationStatus {
+  INVITED // the mail went out; nothing heard back
+  VIEWED // the RSVP page was opened, no answer submitted
+  ACCEPTED // coming, and within capacity
+  DECLINED // not coming
+  WAITLISTED // said yes, but the event was already full
+
+  @@map("invitation_status")
+}
+
+model Event {
+  id   String    @id @default(cuid())
+  name String    @db.VarChar(200)
+  type EventType @default(CUSTOM)
+
+  // Shown on the public RSVP page. Plain text, escaped at render time.
+  description String? @db.Text
+
+  startsAt DateTime  @map("starts_at")
+  endsAt   DateTime? @map("ends_at")
+
+  venue String? @db.VarChar(255)
+  city  String? @db.VarChar(120)
+
+  // Null = unlimited. Counted in ACCEPTED invitations (one per invited
+  // organisation), not in participants: an invitee's own headcount is their
+  // business, and a form field cannot be allowed to consume the venue.
+  capacity Int?
+
+  // Past this moment the public page is read-only: no first response, and no
+  // change to an existing one. Enforced server-side, inside the same
+  // transaction as the capacity check.
+  registrationDeadline DateTime? @map("registration_deadline")
+
+  bannerUrl  String? @map("banner_url") @db.VarChar(1000)
+  bannerPath String? @map("banner_path") @db.VarChar(1000)
+
+  // The response form, as { version, fields[] }. Validated by
+  // lib/events/form-schema.ts on the way in AND on the way back out, so a row
+  // edited by hand cannot make the public page render something unexpected.
+  formSchema Json @map("form_schema")
+
+  // Human-readable id used in page URLs and exports. NOT used for RSVP — that
+  // is always the per-invitation token.
+  slug String @unique @db.VarChar(120)
+
+  invitations Invitation[]
+  campaigns   Campaign[]
+
+  createdById String? @map("created_by_id")
+  createdBy   User?   @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([startsAt])
+  @@index([type])
+  @@index([createdAt])
+  @@map("events")
+}
+
+// One per (event, contact). Created lazily by the dispatcher the first time a
+// campaign carrying this event renders {{rsvp_url}} for that contact, so the
+// token in the email is the token in this row — and a retried send reuses it
+// rather than putting a second link into circulation.
+model Invitation {
+  id String @id @default(cuid())
+
+  eventId String @map("event_id")
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  contactId String  @map("contact_id")
+  contact   Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  // The URL path component of /rsvp/<token>. Unique, so it is indexed, and
+  // that index is the only lookup the public route performs.
+  token String @unique @db.VarChar(32)
+
+  status InvitationStatus @default(INVITED)
+
+  // The campaign whose email carried this link. Informational; SetNull so a
+  // deleted campaign does not take the responses with it.
+  campaignId String? @map("campaign_id")
+
+  viewedAt    DateTime? @map("viewed_at")
+  respondedAt DateTime? @map("responded_at")
+
+  response RsvpResponse?
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([eventId, contactId])
+  // The dashboard's four counts, and the capacity count inside the submit
+  // transaction, are both (event, status).
+  @@index([eventId, status])
+  @@index([contactId])
+  @@index([campaignId])
+  @@map("invitations")
+}
+
+// The answers themselves. One per invitation (the unique key): an invitee may
+// change their mind until the deadline, which updates this row rather than
+// adding a second one.
+model RsvpResponse {
+  id String @id @default(cuid())
+
+  invitationId String     @unique @map("invitation_id")
+  invitation   Invitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+
+  // { "<field key>": string | number } — only keys that exist in the event's
+  // formSchema, each already validated against that field's type and limits.
+  answers Json
+
+  // Promoted out of `answers` because the dashboard and the exports want them
+  // as columns. Both are ordinary schema fields with reserved keys.
+  teamName         String? @map("team_name") @db.VarChar(200)
+  participantCount Int?    @map("participant_count")
+
+  // Files the invitee attached (team roster). Uploaded through utils/upload,
+  // module "rsvp", under the same FILE_RULES as everything else.
+  attachments Attachment[]
+
+  submittedAt DateTime @default(now()) @map("submitted_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@index([submittedAt])
+  @@map("rsvp_responses")
+}
+
+// ============================================================================
+// RATE LIMITING  (phase 6)
+// ============================================================================
+
+// A fixed-window counter, incremented with one INSERT … ON DUPLICATE KEY
+// UPDATE so concurrent requests cannot lose a hit. Deliberately NOT
+// SendCounter: that ledger is the campaign rate budget and the dispatcher
+// reads every row in its scopes, so mixing public-request counters into it
+// would corrupt the send caps.
+//
+// `bucket` carries the window, e.g. "token:<token>|29318763". Old rows are
+// swept by lib/events/rate-limit.ts rather than by a cron job.
+model RateLimit {
+  scope  String @db.VarChar(24)
+  bucket String @db.VarChar(190)
+  count  Int    @default(0)
+
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@id([scope, bucket])
+  @@index([updatedAt])
+  @@map("rate_limits")
 }

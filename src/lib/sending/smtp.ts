@@ -24,11 +24,19 @@ export interface SmtpConfig {
   replyTo: string
 }
 
+export interface MailAttachment {
+  filename: string
+  content: Buffer | string
+  contentType: string
+}
+
 export interface MailInput {
   to: string
   subject: string
   html: string
   text: string
+  /** Phase 6: the .ics that rides along on an RSVP confirmation. */
+  attachments?: MailAttachment[]
 }
 
 export interface SendResult {
@@ -97,6 +105,7 @@ export function buildMessage(config: SmtpConfig, input: MailInput): SendMailOpti
     subject: input.subject,
     html: input.html,
     text: input.text,
+    attachments: input.attachments?.length ? input.attachments : undefined,
   }
 }
 

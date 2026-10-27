@@ -16,7 +16,7 @@ export default async function NewCampaignPage() {
   // permission, so the page itself checks too — the same pattern as /import.
   if (!can(me?.role, 'campaigns.write')) redirect('/forbidden')
 
-  const { templates, lists, smtpDefaults } = await campaignFormOptions()
+  const { templates, lists, events, smtpDefaults } = await campaignFormOptions()
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
@@ -30,7 +30,7 @@ export default async function NewCampaignPage() {
           Saving creates a draft and opens the preview. Nothing is queued or sent until you confirm there.
         </p>
       </div>
-      <CampaignForm templates={templates} lists={lists} smtpDefaults={smtpDefaults} />
+      <CampaignForm templates={templates} lists={lists} events={events} smtpDefaults={smtpDefaults} />
     </div>
   )
 }

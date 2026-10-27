@@ -5,7 +5,7 @@
 import { uploadFileCore } from "./uploadCore";
 import type { UploadableFile, UploadResult } from "./types";
 
-export type ImageModule = "candidate" | "verification" | "branding" | "general";
+export type ImageModule = "candidate" | "verification" | "branding" | "event" | "general";
 
 /**
  * @param file    File-like object (buffer, mimetype, size, originalFilename)

@@ -22,7 +22,7 @@ export default async function EditCampaignPage({ params }: { params: Promise<{ i
   // of what was sent — editing them would make that record a lie.
   if (campaign.status !== 'DRAFT') redirect(`/campaigns/${id}`)
 
-  const { templates, lists, smtpDefaults } = await campaignFormOptions()
+  const { templates, lists, events, smtpDefaults } = await campaignFormOptions()
   const overrides = (campaign.throttleOverrides ?? {}) as { delayMs?: number; batchSize?: number }
 
   return (
@@ -37,11 +37,13 @@ export default async function EditCampaignPage({ params }: { params: Promise<{ i
       <CampaignForm
         templates={templates}
         lists={lists}
+        events={events}
         smtpDefaults={smtpDefaults}
         campaign={{
           id: campaign.id,
           name: campaign.name,
           templateId: campaign.templateId,
+          eventId: campaign.eventId,
           listIds: campaign.lists.map((l) => l.listId),
           attachments: campaign.attachments.map((a) => ({ id: a.id, name: a.name, size: a.size })),
           fromName: campaign.fromName,

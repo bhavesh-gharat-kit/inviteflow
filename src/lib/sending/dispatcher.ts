@@ -54,6 +54,7 @@ import { renderTemplate, type RenderContact } from '@/lib/templates/render'
 import { isSuppressed } from '@/lib/sending/suppression'
 import { applyTracking, getBaseUrl, prepareTokens, unsubscribeHeaders } from '@/lib/tracking/service'
 import { loadCampaignAttachments, type LoadedAttachment } from '@/lib/sending/attachments'
+import { ensureInvitation, rsvpUrl } from '@/lib/events/rsvp'
 import {
   assertSmtpConfigured,
   createSmtpTransport,
@@ -363,6 +364,11 @@ interface ActiveCampaign {
   replyTo: string | null
   throttleOverrides: Prisma.JsonValue
   template: { subject: string; htmlBody: string; textBody: string }
+  // Phase 6. Null for a plain bulk campaign; set when the campaign invites
+  // people to something, which is what gives {{event.*}} and {{rsvp_url}}
+  // their values.
+  eventId: string | null
+  event: { id: string; name: string; startsAt: Date; venue: string | null } | null
 }
 
 const ACTIVE_SELECT = {
@@ -375,6 +381,8 @@ const ACTIVE_SELECT = {
   replyTo: true,
   throttleOverrides: true,
   template: { select: { subject: true, htmlBody: true, textBody: true } },
+  eventId: true,
+  event: { select: { id: true, name: true, startsAt: true, venue: true } },
 } as const
 
 /**
@@ -586,8 +594,30 @@ export async function dispatchChunk(options: DispatchOptions): Promise<DispatchR
         break
       }
 
+      // ─── the invitation, when this campaign carries an event ───────────
+      // One Invitation row per (event, contact), created on first send and
+      // reused on every retry, so the token in the recipient's inbox is the
+      // token in the database. Like the unsubscribe token, a failure here
+      // holds the message back rather than sending an invitation whose RSVP
+      // link does not work.
+      let invitationUrl: string | null = null
+      if (campaign.eventId) {
+        try {
+          const token = await ensureInvitation(campaign.eventId, msg.contactId, campaign.id)
+          invitationUrl = rsvpUrl(trackingBase!, token)
+        } catch (err) {
+          result.released += await releaseMany(remaining)
+          result.error = `could not create the RSVP invitation: ${err instanceof Error ? err.message : String(err)}`
+          console.error(`[dispatch] ${result.error}`)
+          stop = 'smtp-error'
+          break
+        }
+      }
+
       const rendered = renderTemplate(campaign.template, {
         contact: contact as RenderContact,
+        event: campaign.event,
+        rsvpUrl: invitationUrl,
         unsubscribeUrl: tracking.urls.unsubscribePage,
         mode: 'send',
       })

@@ -22,14 +22,18 @@ export const CONTACT_TAGS: TagDef[] = [
   { path: 'contact.website', label: 'Website', description: 'Only http(s)/mailto/tel links render' },
 ]
 
+// These four only have a value when the campaign has an EVENT attached. A
+// template that uses one without an attached event is refused at the preview
+// screen rather than warned about — {{rsvp_url}} rendering empty means every
+// recipient gets an invitation with no way to respond.
 export const EVENT_TAGS: TagDef[] = [
-  { path: 'event.name', label: 'Event name', description: 'Filled in by campaigns (phase 4)' },
-  { path: 'event.startsAt', label: 'Event start', description: 'Date and time' },
-  { path: 'event.venue', label: 'Event venue', description: '' },
+  { path: 'event.name', label: 'Event name', description: 'Needs an event attached to the campaign' },
+  { path: 'event.startsAt', label: 'Event start', description: 'Date and time, in IST' },
+  { path: 'event.venue', label: 'Event venue', description: 'Blank for an online event' },
 ]
 
 export const LINK_TAGS: TagDef[] = [
-  { path: 'rsvp_url', label: 'RSVP link', description: 'Per-recipient link (phase 6)' },
+  { path: 'rsvp_url', label: 'RSVP link', description: 'A unique /rsvp/<token> per recipient. Needs an event.' },
   { path: 'unsubscribe_url', label: 'Unsubscribe link', description: 'Per-recipient, one click' },
 ]
 

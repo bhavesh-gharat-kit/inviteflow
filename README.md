@@ -3,7 +3,7 @@
 Bulk email campaigns and event invitations — hackathon invites to colleges, cricket
 tournament invites to teams, webinar announcements, or a plain email blast.
 
-Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0–5 are complete** (see below).
+Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0–6 are complete** (see below).
 Per-phase build prompts: [docs/PHASE-PROMPTS.md](docs/PHASE-PROMPTS.md).
 
 This is a separate product from the Python outreach pipeline in
@@ -204,8 +204,60 @@ Verification (against what an SMTP sink actually received) and the decisions are
 [docs/PLAN.md §9f](docs/PLAN.md), including what was *not* tested: no real mailbox
 (Gmail / Apple Mail / Outlook) was involved.
 
-Not yet built: events/RSVP, sequences, reports, bounce handling. The sidebar shows these
-with a `P<n>` badge for the phase they arrive in.
+## What phase 6 built
+
+Events and tokenized RSVP — the part that turns a mailer into an invitation platform.
+
+- **Events** — name, type (hackathon / tournament / webinar / seminar / other), description,
+  start and end, venue, city, **capacity**, registration deadline and a banner image.
+- **A response form defined as data.** `Event.formSchema` lists the fields an invitee fills
+  in — team name, participant count, free text, a choose-one, a file upload. The builder is
+  deliberately plain; the schema is what matters, because the public page renders from it
+  *and* the server validates against it, so the two cannot drift.
+- **Attach an event to a campaign** and `{{rsvp_url}}` resolves per recipient to
+  `/rsvp/<token>`, one unique `Invitation` per contact, created at send time and reused on a
+  retry. `{{event.name}}`, `{{event.startsAt}}` and `{{event.venue}}` get their values at the
+  same moment. A template that uses those tags with **no** event attached is now a launch
+  blocker, not a warning.
+- **The public page — no login.** Prefilled with the invitee's organisation, Accept or
+  Decline, the form rendered from the schema, an optional roster upload, and the answer
+  changeable until the deadline. On submit: a confirmation email with an **`.ics`** calendar
+  attachment.
+- **Capacity is enforced server-side inside a transaction** that holds a row lock on the
+  event, so two people racing for the last place cannot both take it — over capacity means
+  `WAITLISTED`. A manager can promote someone off the waitlist; that re-checks capacity under
+  the same lock.
+- **Responses dashboard** per event: accepted / waitlisted / declined / pending, the form
+  answers as columns, the uploaded file, and a streaming **XLSX export**.
+
+This is the app's first unauthenticated **write** surface, so it is built as one:
+
+- `/rsvp/[token]` is a **route handler**, not a page — a page under `cacheComponents` commits
+  a 200 with its prerendered shell before the lookup runs, which makes an unknown token a
+  *soft* 404. Measured, not assumed. It also means the page needs **no JavaScript at all**:
+  it is a plain `<form method="post">` under a `default-src 'none'` CSP.
+- **One URL, two verbs.** There is no separate `/api/rsvp/` route: the token in the path
+  authorises the write exactly as it authorises the read, checked on every request. With no
+  session and no cookie there is no ambient authority to borrow, so no CSRF token is needed.
+- **Tokens** are 192 random bits, not derived from the address, the contact or any id. Every
+  miss — malformed, unknown, deleted — is the same clean 404.
+- **The public page exposes only that invitee's own data**, by construction: it is built from
+  a hand-written shape, not a Prisma row.
+- **Every posted field is validated against the event's own `formSchema`**, looping over the
+  schema rather than the posted keys, so an extra key is never even read.
+- **Rate-limited per token and per IP**, in a table of its own so the campaign send budget
+  cannot be corrupted by public traffic.
+- **Uploads** enforce the existing `FILE_RULES`, with the size checked before the bytes are
+  buffered.
+
+Verification — including a negative control that proves the concurrency test can fail — and
+the full decision table are in [docs/PLAN.md §9g](docs/PLAN.md). Two things it states plainly:
+the `.ics` was validated by a strict RFC 5545 parser but **not opened in a real calendar
+client**, and under the `local` storage provider an invitee's upload is web-reachable, which
+needs fixing before this is public.
+
+Not yet built: sequences, reports, bounce handling. The sidebar shows these with a `P<n>`
+badge for the phase they arrive in.
 
 ---
 

@@ -30,9 +30,13 @@ test('does not rewrite mailto, tel, anchors, relative, javascript or data links'
   assert.deepEqual(collectTrackableUrls(html, rules), [])
 })
 
-test('does not rewrite the unsubscribe link or our own tracking routes', () => {
+test('does not rewrite the unsubscribe link, the RSVP link, or our own tracking routes', () => {
+  // /rsvp/ joined this list in phase 6. Besides the redirect hop, that URL is
+  // unique PER RECIPIENT, so tracking it would write one TrackedLink row per
+  // invitee — a copy of the invitation list with every token in it.
   const html = `<a href="${UNSUB}">u</a><a href="${BASE}/api/t/c/x/y">c</a><a href="${BASE}/u/other">o</a><a href="${BASE}/rsvp/t">rsvp</a>`
-  assert.deepEqual(collectTrackableUrls(html, rules), [`${BASE}/rsvp/t`])
+  assert.deepEqual(collectTrackableUrls(html, rules), [])
+  assert.equal(mapTrackableLinks(html, rules, () => 'https://t/x'), html)
 })
 
 test('decodes entities for storage and re-encodes the replacement', () => {

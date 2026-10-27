@@ -52,6 +52,18 @@ export const campaignInputSchema = z
   .object({
     name: z.string().trim().min(1, 'Name is required').max(200, 'At most 200 characters'),
     templateId: z.string().min(1, 'Pick a template').max(40),
+    /**
+     * Optional. Attaching an event is what turns a campaign into an
+     * invitation: {{event.*}} get their values and {{rsvp_url}} resolves to a
+     * unique /rsvp/<token> per recipient.
+     */
+    eventId: z
+      .string()
+      .trim()
+      .max(40)
+      .nullable()
+      .optional()
+      .transform((v) => (v == null || v === '' ? null : v)),
     /** Audience = the union of these lists. */
     listIds: z.array(z.string().min(1).max(40)).min(1, 'Pick at least one list').max(50),
     attachmentIds: z.array(z.string().min(1).max(40)).max(5).optional().default([]),

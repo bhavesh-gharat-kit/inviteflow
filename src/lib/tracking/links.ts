@@ -10,7 +10,11 @@
 //
 //   • the recipient's own unsubscribe link is never rewritten — wrapping it
 //     would put a redirect hop in front of the opt-out;
-//   • links already pointing at this app's /u/ or /api/t/ routes are left alone.
+//   • links already pointing at this app's /u/, /rsvp/ or /api/t/ routes are
+//     left alone. /rsvp/ matters for a second reason: that URL is unique PER
+//     RECIPIENT, so tracking it would write one TrackedLink row per invitee —
+//     turning a per-campaign lookup table into a copy of the invitation list,
+//     with every token in it.
 
 export const MAX_TRACKED_URL_LENGTH = 2048
 
@@ -57,7 +61,7 @@ export function normaliseTrackableUrl(raw: string): string | null {
 function shouldTrack(url: string, rules: SkipRules): boolean {
   if (rules.unsubscribeUrl && url === rules.unsubscribeUrl) return false
   const base = rules.baseUrl.replace(/\/+$/, '')
-  if (base && (url.startsWith(`${base}/u/`) || url.startsWith(`${base}/api/t/`))) return false
+  if (base && (url.startsWith(`${base}/u/`) || url.startsWith(`${base}/rsvp/`) || url.startsWith(`${base}/api/t/`))) return false
   return true
 }
 

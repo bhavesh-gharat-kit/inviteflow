@@ -282,10 +282,12 @@ src/app
       templates · templates/new · templates/[id]              [built, phase 3]
       campaigns · campaigns/new · campaigns/[id]                  [built, phase 4]
       campaigns/[id]/preview · campaigns/[id]/edit            [built, phase 4]
-      events/[id] · sequences
+      events · events/new · events/[id] · events/[id]/edit    [built, phase 6]
+      sequences
       reports
   forbidden                                      [built]
-  rsvp/[token]                        public, tokenized
+  rsvp/[token]                        public, tokenized — a route handler (GET renders,
+                                      POST submits), NOT a page: see §9g  [built, phase 6]
   u/[token]                           public unsubscribe page (a route handler, not a page) [built, phase 5]
   api/auth/[...nextauth]                         [built]
   api/auth/change-password                       [built]
@@ -295,7 +297,8 @@ src/app
   api/cron/sequences                  follow-up pass (CRON_SECRET)
   api/t/o/[token] · api/t/c/[token]/[slug]               [built, phase 5]
   api/t/u/[token] · api/t/u/[token]/resubscribe          [built, phase 5 — the List-Unsubscribe POST target]
-  api/rsvp/[token]
+  api/events/** · api/events/[id]/responses/export       [built, phase 6]
+  (no api/rsvp/[token]: the public page's own POST is the single write surface — §9g)
 src/lib
   prisma.ts · auth.ts · settings.ts · rbac.ts · nav.ts   [built]
   users.ts · audit.ts · audit-query.ts · passwords.ts    [built, phase 1]
@@ -307,7 +310,7 @@ src/lib
   contacts/{import,file-reader,mapping,upload,identity,query,service,lists,export}.ts   [built, phase 2]
   sending/suppression.ts                                  [built, phase 2 — phase 4's dispatcher calls it]
   tracking/{tokens,links,service}.ts                      [built, phase 5]
-  events/{rsvp,ics}.ts
+  events/{rsvp,ics,form-schema,service,export,public-page,rate-limit}.ts   [built, phase 6]
 src/proxy.ts                          page guard (Next 16's name for middleware) [built]
 src/utils/upload/                     ported from reliableverify                 [built]
 scripts/create-user.ts                CLI account creation                       [built]
@@ -326,7 +329,7 @@ scripts/worker.ts                     VPS long-running runner                   
 | 3 | ~~Templates, merge-tag renderer, live preview, send-test~~ — **done** | 2 d |
 | 4 | ~~Campaigns, the MySQL queue, `dispatchChunk()` + both runners, throttle, preview/confirm/pause~~ — **done** | 5 d |
 | 5 | ~~Open/click tracking, unsubscribe page + one-click headers~~ — **done** (+ per-campaign engagement stats, resubscribe, preview warnings) | 2 d |
-| 6 | Events, tokenized RSVP pages, form schema, responses dashboard, .ics, exports | 4 d |
+| 6 | ~~Events, tokenized RSVP pages, form schema, responses dashboard, .ics, exports~~ — **done** (+ a no-JavaScript public page, per-token/per-IP rate limiting, manual waitlist promotion) | 4 d |
 | 7 | Follow-up sequences | 2 d |
 | 8 | Reports dashboard, IMAP bounce poller, Docker Compose + Vercel deploy docs | 3 d |
 
@@ -335,6 +338,11 @@ Ready-to-paste session prompts for each phase, with the model to use, are in
 
 Phase 4 is the one that matters — everything else is CRUD around it. A usable system
 exists at the end of phase 4; phase 6 is what makes it an *invitation* platform.
+
+Phase 6 is now in, and with it the thing the product is named for: an event, a
+response form defined as data, and a tokenized `/rsvp/<token>` page that an invited
+college or team opens without an account. It is also the first unauthenticated
+**write** surface in the app — §9g records what that cost and how it is defended.
 
 Phase 4 is now in. The platform can send a campaign end to end on a VPS or on a
 serverless host from the same `dispatchChunk()`. Phase 5 adds tracking and one-click
@@ -573,6 +581,106 @@ Mail or Outlook, so how those clients treat the pixel, the headers and the image
 documented behaviour, not something measured here. The one-click `POST` was sent by `fetch`,
 not by a real provider's servers. Bot/scanner clicks are recorded with the user-agent but
 not filtered out.
+
+## 9g. Decisions taken while building phase 6
+
+The first phase with an **unauthenticated write** surface. Everything below is shaped by that.
+
+| Decision | Why |
+|---|---|
+| **`/rsvp/[token]` is a route handler (GET renders, POST submits), not a React page** | A clean 404 for a bad token is an acceptance criterion, and `cacheComponents` makes that impossible from a page: a prerendered shell commits a 200 before the body runs, so `notFound()` produces a *soft* 404. Measured, not assumed — a page returned **200** for a garbage token, and still 200 after `export const instant = false` (that flag only turns off navigation validation) and again after making an ancestor layout dynamic with `connection()`. The handler returns 404. Same reasoning as the phase-5 unsubscribe page, which is a route handler for the same measured reason. |
+| **The public page has no JavaScript at all** | It is a plain `<form method="post">`: choose, fill in, upload a roster, change an answer — all without scripting. The audience is a college office or a club secretary on whatever browser is on the desk. The CSP is `default-src 'none'` with `script-src` absent entirely, so there is no script to subvert even in principle. |
+| **One URL, two verbs — there is no `/api/rsvp/[token]`** | §7 originally sketched a separate API route. Two unauthenticated surfaces is strictly worse than one: the page's own `POST` means the token in the path authorises the write in exactly the way it authorises the read, with one set of checks. |
+| **No CSRF token, and none is needed** | There is no session and no cookie, so there is no ambient authority for another origin to borrow — the classic CSRF precondition is simply absent. A cross-site `POST` succeeds only if the attacker already holds the token, and with it they could just open the page. What the endpoint does instead: re-validate the token on **every** request, accept no identifier from the body, and set `form-action 'self'`. |
+| **The token is 24 random bytes (base64url, 32 chars)**, reusing `lib/tracking/tokens.ts` | 192 bits from the OS CSPRNG, unique (and therefore indexed), never derived from the email, the contact id or anything incrementing. Enumeration is not a threat model at that width, and every miss — malformed, unknown, deleted event — returns the identical 404, so a near miss tells a prober nothing. |
+| **`PublicInvitation` is a hand-written shape, not a Prisma row** | The contact id, the lists, the campaign, the other invitees and their answers are absent *by construction* rather than by remembering to omit them. A new column on `Contact` cannot leak into it. The only contact data on the page is the organisation and name that were merged into that invitee's own email. Checked in `phase6-check.ts` against the rendered HTML, not against the code. |
+| **Capacity is counted in ACCEPTED invitations, not participants** | One place per invited organisation. A participant count is a *form field* — letting it consume the venue would mean an invitee could type `500` and take the whole event. The headcount is still summed and shown on the dashboard as "participants expected". |
+| **The capacity check holds a row lock on the EVENT, and the count is itself a locking read** | "Count, then accept if there is room" is the textbook race, and one transaction is not enough: under REPEATABLE READ each request would still read its own snapshot. So the first statement of every path that can create an `ACCEPTED` row — the public submit and the manual promote — is `SELECT id FROM events WHERE id = ? FOR UPDATE`, in that same order, so they serialise rather than deadlock. **Verified with a negative control**: with the lock removed, 5 simultaneous submissions for a capacity of 1 all came back ACCEPTED; with it, exactly 1 does, across six rounds at capacities 1–4. |
+| **The deadline is re-read inside that same transaction** | A form left open while the deadline passed, or a request that spent 20 seconds parsing a 15 MB upload, must not be able to submit. The cheap check before the transaction is a courtesy; the one inside it is the rule. |
+| **Answers are validated by looping over the SCHEMA, never over the posted keys** | An extra key in the body is therefore never read, let alone stored — there is no path from `body[k]` to the database for a `k` the event does not declare. Each declared field is then checked for type, length, numeric range and option membership. A stored `formSchema` that no longer parses degrades to an **empty form** (accept/decline only), not to "accept anything". |
+| **Rate limits live in their own `rate_limits` table, not in `send_counters`** | Same atomic `INSERT … ON DUPLICATE KEY UPDATE` idiom, but the send ledger is the campaign rate budget and the dispatcher reads every row in its scopes — public-request counters in it would corrupt the send caps. Verified: 5 campaign sends, hundreds of RSVP requests, and `send_counters` still read 5. |
+| **A rate-limit failure ALLOWS the request** | It is a guard rail, not an authorisation check — the token is the authorisation. Failing closed would turn a database hiccup into "nobody can RSVP". |
+| **`file.size` is checked before the bytes are buffered** | A route handler has no body-size ceiling of its own, so `Buffer.from(await file.arrayBuffer())` first and validate afterwards *is* the denial of service. The size comes from the parsed part header; `uploadDocument()` then applies `FILE_RULES` as the authoritative type/size check. One file per form, 15 MB, and the image types go through `sharp`, which re-encodes and strips EXIF. |
+| **The upload happens outside the transaction, and is deleted if it does not commit** | Holding a row lock across a 15 MB write to S3 would serialise every other invitee behind one slow connection. |
+| **RSVP uploads reuse the `Attachment` model**, with `rsvpResponseId` instead of `campaignId` | The two columns are mutually exclusive, and `uploadedById` is null because nobody was signed in. That is what keeps an invitee's roster out of `loadCampaignAttachments()` and out of `syncCampaignAttachments()`'s claimable set, with no extra filter to remember. |
+| **The invitation is created lazily, by the dispatcher, at send time** | `ensureInvitation()` is idempotent on `(eventId, contactId)` via `createMany({ skipDuplicates })`, so a retried send — or two runners racing on the same recipient — reuses the token that is already in somebody's inbox rather than putting a second live link into circulation. |
+| **`/rsvp/` links are excluded from click tracking** | Besides the redirect hop in front of an invitation, that URL is unique *per recipient*: tracking it would write one `TrackedLink` row per invitee, turning a per-campaign lookup table into a copy of the invitation list with every token in it. |
+| **Event tags without an event are a launch BLOCKER, not a warning** | Phase 4 listed `{{rsvp_url}}` as an accepted-risk warning because events did not exist yet. Now they do, and a template using it with no event attached sends every recipient an invitation whose "click here" leads nowhere. There is no reading of that which is intentional. |
+| **`Campaign.eventId` is `onDelete: Restrict`** | Deleting an event would otherwise void every RSVP link already sitting in an inbox. Deleting an event that has invitations is refused outright, with a message saying to export the responses first. |
+| **The form builder writes `teamName` and `participantCount` as reserved keys** | They behave like any other field, but their answers are copied into their own columns on `RsvpResponse` — which is what the dashboard's Team column, the capacity line and the XLSX export read. Their types are fixed in the builder for that reason. |
+| **Removing a field from the builder never destroys collected answers** | They stay in the `answers` JSON and surface in an **Other answers** column in the export. Verified by planting a key no field declares and reading it back out of the generated workbook. |
+| **The export is ExcelJS's streaming writer over a keyset cursor** | Neither end of the pipe holds more than one page, so a 20k-invitation event does not build the whole workbook in RAM. XLSX rather than CSV because the answers are arbitrary user text: a cell containing a comma, a newline or a leading `=` is a quoting problem in CSV and merely a string here (the CSV exporter in `lib/contacts/export.ts` has to neutralise formulas by hand). |
+| **Manual waitlist promotion was added**; automatic promotion was not | Waitlisting with no way out is half a feature. Promotion re-checks capacity under the same lock. It deliberately does **not** email the promoted invitee — an automatic "you're in now" on a list someone is still curating is the wrong default. |
+| **The confirmation email is transactional**: not diverted by test mode, not subject to the campaign throttle | The person just submitted a form and is waiting for the answer. It *is* skipped for an address suppressed as `BOUNCED`, `COMPLAINED` or `INVALID` — but not for `UNSUBSCRIBED`, since somebody who opted out of campaigns and then filled in an RSVP form has clearly asked for this one. A failure never fails the submission; the page says the response was saved and the email was not. |
+| **The `.ics` is hand-written**, like the merge-tag renderer | The format is small and every value in it comes from user-editable data. The three things a calendar client actually rejects a file for are CRLF endings, TEXT escaping order, and folding at 75 **octets** — the last of which is why a Devanagari event name would break a character-counting implementation. `METHOD:PUBLISH`, not `REQUEST`: the RSVP already happened on the web page, so this is a save-the-date, not an iTIP meeting request expecting replies. `UID` is stable per invitation, so a changed answer updates the calendar entry instead of adding a second one. |
+| **The audit row for a submission records counts, never the answers** | The audit log is browsable by any admin, and an answer may be a phone number or a dietary requirement. |
+
+### Verified (phase 6)
+
+Against a production build on a port confirmed to be running it, with the SMTP sink from
+phase 4 and a scripted harness (`scripts/qa/phase6-{setup,check,teardown}.ts`).
+
+- **End to end**: event created in the UI → attached to a campaign → launched → dispatched →
+  the sink's saved message carries `{{rsvp_url}}` resolved to that recipient's own
+  `/rsvp/<32 chars>` (and *not* wrapped in a click-tracking redirect, while the ordinary link
+  in the same mail *is*) → the link opened in a browser, prefilled with the invitee's
+  organisation → accepted with a 3-row CSV roster → the row, the answers and the file link
+  appear on the responses dashboard.
+- **404s**: garbage, a well-formed unknown token, a path-traversal attempt and a one-character
+  token all return a clean **404**, on GET and on POST, with identical bodies.
+- **Exposure**: the rendered HTML of one invitee's page contains their own organisation and
+  no contact id, no other invitee's organisation or token, no email address and no campaign id.
+  Headers: `no-store`, `noindex`, `no-referrer`, `nosniff`, `DENY`, `default-src 'none'`.
+- **Capacity under concurrency**: 5 simultaneous submissions, repeated at capacities 1, 1, 2, 3,
+  1 and 4 — exactly the capacity accepted each time, the rest `WAITLISTED`, none lost. With the
+  event-row lock removed as a negative control, every round oversubscribed (5 ACCEPTED against
+  a capacity of 1), so the test can fail.
+- **Validation**: a missing required field, an out-of-range number, a non-numeric number and an
+  invalid choice are each rejected field by field; a submission carrying `isAdmin`, `status` and
+  `capacity` succeeds and stores none of them.
+- **Changing a response**: accept → decline → accept leaves exactly one `RsvpResponse` row.
+- **Deadline**: past it the page renders read-only with no submit button, and a POST is refused
+  **409** with nothing written.
+- **Rate limiting**: the 11th POST on one token in the window returns **429** with
+  `Retry-After`; `send_counters` is untouched by any of it.
+- **Promotion**: refused with "The event is full (4 of 4)" while at capacity; succeeds once the
+  capacity is raised.
+- **The `.ics`**: parsed by the reference `icalendar` library — `METHOD:PUBLISH`, correct
+  `DTSTART`/`DTEND`, `LOCATION` with its comma unescaped back correctly, `DESCRIPTION` with its
+  newline, a `VALARM` at −P1D, every line CRLF-terminated and ≤ 75 octets including the folded
+  `DESCRIPTION`. **Not done: it was not opened in Gmail, Outlook or Apple Calendar** — this is
+  RFC conformance measured by a strict parser, not client behaviour observed in the wild.
+- **The XLSX**: opened with `openpyxl` — one row per invitation, a column per schema field, the
+  uploaded filename in its own field's column, and a planted answer whose field no longer exists
+  surfacing under **Other answers**.
+- `npm run typecheck`, `npm run lint`, `npm run build` and `npm test` (53 tests, up from 28:
+  10 new `.ics` tests and 15 new form-schema tests) all clean.
+
+### Known gaps / things to decide (phase 6)
+
+- **No automatic waitlist promotion.** When an accepted invitee declines, their place is freed
+  but nobody is moved into it. Promotion is a manual button on the dashboard, and the promoted
+  invitee is not emailed.
+- **RSVP uploads are web-reachable under the `local` provider**, exactly as import files are
+  (§9c). `public/uploads/documents/rsvp/` is served statically by Next; the filename carries a
+  timestamp and a random suffix, but a URL is not an access control — and this file was chosen
+  by a stranger. Before this goes public, move it outside `public/` behind an authenticated
+  route, or use `s3`/`mediahost` with a private bucket. This matters more than it did for
+  imports: the uploader is not a signed-in user.
+- **No virus scanning on invitee uploads.** The type and size are enforced and images are
+  re-encoded through `sharp`, but a PDF or DOCX is stored as received. Whoever downloads one
+  from the dashboard is opening a file a stranger sent.
+- **The rate-limit windows are fixed, not sliding**, so a burst straddling a boundary can see
+  up to 2× the limit. At 10 submissions per token per 10 minutes that does not matter.
+- **Capacity is per event, not per campaign**, and counts invitations rather than participants.
+  An event whose real constraint is headcount needs a different rule.
+- **One file upload per form.** Enough for the roster case; more than one multiplies a risk
+  taken for no benefit yet.
+- **The dev database moved.** Phases 0–5 were measured against MariaDB 10.4 on port 3306; that
+  instance was not running, so phase 6 was built and verified against the XAMPP MariaDB 11.8 on
+  **port 3307** (`DATABASE_URL` in `.env`). Nothing in the code depends on either version — the
+  queue still avoids `SKIP LOCKED` per §9e — but the phase 2 timings were taken on the older
+  box and were not re-measured.
 
 ## 10. Open items
 

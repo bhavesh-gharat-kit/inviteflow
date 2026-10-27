@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -27,15 +28,24 @@ export interface AttachmentOption {
   size: number
 }
 
+export interface EventOption {
+  id: string
+  name: string
+  type: string
+  startsAt: string
+}
+
 interface Props {
   templates: TemplateOption[]
   lists: ListOption[]
+  events: EventOption[]
   /** The SMTP defaults, shown as the placeholder so the fallback is visible. */
   smtpDefaults: { fromName: string; fromEmail: string; replyTo: string }
   campaign?: {
     id: string
     name: string
     templateId: string
+    eventId: string | null
     listIds: string[]
     attachments: AttachmentOption[]
     fromName: string | null
@@ -57,7 +67,7 @@ function toLocalInput(iso: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-export function CampaignForm({ templates, lists, smtpDefaults, campaign }: Props) {
+export function CampaignForm({ templates, lists, events, smtpDefaults, campaign }: Props) {
   const router = useRouter()
   const [attachments, setAttachments] = useState<AttachmentOption[]>(campaign?.attachments ?? [])
   const [uploading, setUploading] = useState(false)
@@ -76,6 +86,7 @@ export function CampaignForm({ templates, lists, smtpDefaults, campaign }: Props
     defaultValues: {
       name: campaign?.name ?? '',
       templateId: campaign?.templateId ?? '',
+      eventId: campaign?.eventId ?? '',
       listIds: campaign?.listIds ?? [],
       fromName: campaign?.fromName ?? '',
       fromEmail: campaign?.fromEmail ?? '',
@@ -91,6 +102,7 @@ export function CampaignForm({ templates, lists, smtpDefaults, campaign }: Props
   // useWatch rather than watch(): the latter cannot be memoised safely and the
   // lint rule rejects it.
   const sendMode = useWatch({ control, name: 'sendMode' })
+  const eventId = useWatch({ control, name: 'eventId' })
   const selectedLists = useWatch({ control, name: 'listIds' }) ?? []
   const audienceCeiling = lists
     .filter((l) => selectedLists.includes(l.id))
@@ -159,6 +171,31 @@ export function CampaignForm({ templates, lists, smtpDefaults, campaign }: Props
           {errors.templateId && <p className="field-error">{errors.templateId.message}</p>}
           {templates.length === 0 && (
             <p className="mt-1 text-xs text-amber-700">No templates yet — create one under Templates first.</p>
+          )}
+        </div>
+
+        <div>
+          <label htmlFor="eventId" className="field-label">Event (optional)</label>
+          <select id="eventId" className="field-input" {...register('eventId')}>
+            <option value="">No event — a plain campaign</option>
+            {events.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.name} — {new Date(e.startsAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+              </option>
+            ))}
+          </select>
+          {errors.eventId && <p className="field-error">{errors.eventId.message}</p>}
+          <p className="mt-1 text-xs text-slate-500">
+            Attaching an event is what makes <code className="rounded bg-slate-100 px-1">{'{{rsvp_url}}'}</code>{' '}
+            resolve — each recipient gets their own <code className="rounded bg-slate-100 px-1">/rsvp/&lt;token&gt;</code>{' '}
+            link, and <code className="rounded bg-slate-100 px-1">{'{{event.name}}'}</code> and friends get their
+            values. The preview screen refuses to launch a template that uses those tags without one.
+          </p>
+          {eventId && (
+            <p className="mt-1 text-xs text-slate-600">
+              Responses land under{' '}
+              <Link href={`/events/${eventId}`} className="text-indigo-700 hover:underline">this event</Link>.
+            </p>
           )}
         </div>
       </div>

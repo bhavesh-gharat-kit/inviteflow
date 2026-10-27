@@ -1,7 +1,8 @@
 // InviteFlow — Prisma schema
 //
 // Phase 0/1 scope: authentication, roles, settings, audit trail.
-// Contacts, templates, campaigns, the send queue, events and sequences land in
+// Phase 2 scope: contacts, lists, suppression, CSV/XLSX import batches.
+// Templates, campaigns, the send queue, events and sequences land in
 // later phases — see docs/PLAN.md section 5 for the full intended model.
 //
 // Target: MySQL / MariaDB. Dev runs MariaDB 10.4, which has no SELECT ... SKIP
@@ -37,6 +38,33 @@ enum UserStatus {
   @@map("user_status")
 }
 
+enum ContactStatus {
+  ACTIVE
+  ARCHIVED // kept for history, never part of an audience
+
+  @@map("contact_status")
+}
+
+enum SuppressionReason {
+  UNSUBSCRIBED
+  BOUNCED
+  COMPLAINED
+  MANUAL
+  INVALID
+
+  @@map("suppression_reason")
+}
+
+enum ImportStatus {
+  UPLOADED // file stored, mapping not committed yet
+  IMPORTING
+  COMPLETED
+  FAILED // stopped part-way; whatever it did create is still undoable
+  UNDONE
+
+  @@map("import_status")
+}
+
 // ============================================================================
 // USERS
 // ============================================================================
@@ -67,6 +95,8 @@ model User {
 
   auditLogs       AuditLog[]
   updatedSettings Setting[]
+  importBatches   ImportBatch[]
+  suppressions    Suppression[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -123,4 +153,172 @@ model AuditLog {
   @@index([action, createdAt])
   @@index([entity, entityId])
   @@map("audit_logs")
+}
+
+// ============================================================================
+// CONTACTS
+// ============================================================================
+
+model Contact {
+  id String @id @default(cuid())
+
+  // Normalised (trim + lowercase) by normaliseEmail() before it ever reaches
+  // here. Nullable on purpose: roughly half of a scraped prospect list has no
+  // email, and those rows are still worth keeping (phone / website outreach).
+  // MySQL allows any number of NULLs in a unique index.
+  email String? @unique @db.VarChar(190)
+
+  // Dedup key for contacts WITHOUT an email: a hash of name / organisation /
+  // phone / city / state / website. Without it a re-import would create every
+  // email-less row a second time. Null whenever `email` is set.
+  identityKey String? @unique @map("identity_key") @db.VarChar(40)
+
+  name         String? @db.VarChar(190)
+  organisation String? @db.VarChar(255)
+  phone        String? @db.VarChar(60)
+  city         String? @db.VarChar(120)
+  state        String? @db.VarChar(120)
+  type         String? @db.VarChar(120)
+  website      String? @db.VarChar(500)
+  source       String? @db.VarChar(120)
+
+  // Every CSV column that was not mapped to a field above.
+  customFields Json? @map("custom_fields")
+
+  status ContactStatus @default(ACTIVE)
+
+  // The batch that CREATED this contact. Undoing a batch deletes exactly these.
+  importBatchId String?      @map("import_batch_id")
+  importBatch   ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: SetNull)
+
+  memberships ContactListMember[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([importBatchId])
+  @@index([organisation])
+  @@index([name])
+  @@index([state, city])
+  @@index([type])
+  @@index([source])
+  @@index([createdAt])
+  @@map("contacts")
+}
+
+model ContactList {
+  id          String  @id @default(cuid())
+  name        String  @unique @db.VarChar(150)
+  description String? @db.VarChar(500)
+
+  members       ContactListMember[]
+  importBatches ImportBatch[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("contact_lists")
+}
+
+model ContactListMember {
+  listId    String      @map("list_id")
+  contactId String      @map("contact_id")
+  list      ContactList @relation(fields: [listId], references: [id], onDelete: Cascade)
+  contact   Contact     @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  // Set only when an import ADDED this membership, so undoing the batch removes
+  // exactly those and leaves memberships that existed beforehand alone.
+  importBatchId String? @map("import_batch_id")
+
+  addedAt DateTime @default(now()) @map("added_at")
+
+  @@id([listId, contactId])
+  @@index([contactId])
+  @@index([importBatchId])
+  @@map("contact_list_members")
+}
+
+// Checked before every single send, globally. Deliberately keyed on the email
+// address and NOT on a Contact row: a suppressed address must stay suppressed
+// when its contact is deleted, re-imported, or never existed at all.
+model Suppression {
+  id     String            @id @default(cuid())
+  email  String            @unique @db.VarChar(190)
+  reason SuppressionReason
+  note   String?           @db.VarChar(500)
+
+  createdById String? @map("created_by_id")
+  createdBy   User?   @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([reason])
+  @@index([createdAt])
+  @@map("suppressions")
+}
+
+// ============================================================================
+// IMPORTS
+// ============================================================================
+
+model ImportBatch {
+  id       String @id @default(cuid())
+  filename String @db.VarChar(255)
+  format   String @db.VarChar(10) // csv | xlsx
+
+  // Where the uploaded file lives (utils/upload, module "import"). Kept after
+  // the import: it is the audit trail for what was loaded.
+  storageUrl  String @map("storage_url") @db.VarChar(1000)
+  storagePath String @map("storage_path") @db.VarChar(1000)
+
+  headers         Json // detected header row, de-duplicated
+  sampleRows      Json   @map("sample_rows") // first few raw rows, for the mapping screen
+  headerSignature String @map("header_signature") @db.VarChar(40)
+
+  mapping Json? // header -> platform field, as committed
+
+  listId String?      @map("list_id")
+  list   ContactList? @relation(fields: [listId], references: [id], onDelete: SetNull)
+  // True when this import created `list` itself, so undoing it can remove the
+  // (by then empty) list too and leave nothing behind.
+  listCreated Boolean @default(false) @map("list_created")
+
+  status ImportStatus @default(UPLOADED)
+  error  String?      @db.VarChar(1000)
+
+  // Counts from the commit. Every row lands in exactly one of the five buckets
+  // below, so they sum to totalRows.
+  totalRows           Int  @default(0) @map("total_rows")
+  createdCount        Int  @default(0) @map("created_count")
+  duplicateInFile     Int  @default(0) @map("duplicate_in_file")
+  alreadyExisting     Int  @default(0) @map("already_existing")
+  invalidCount        Int  @default(0) @map("invalid_count")
+  suppressedCount     Int  @default(0) @map("suppressed_count")
+  // Of createdCount, how many had no email (informational, not a bucket).
+  createdWithoutEmail Int  @default(0) @map("created_without_email")
+  listMembersAdded    Int  @default(0) @map("list_members_added")
+  durationMs          Int? @map("duration_ms")
+
+  createdById String? @map("created_by_id")
+  createdBy   User?   @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt   DateTime  @default(now()) @map("created_at")
+  completedAt DateTime? @map("completed_at")
+  undoneAt    DateTime? @map("undone_at")
+
+  contacts Contact[]
+
+  @@index([status])
+  @@index([createdAt])
+  @@map("import_batches")
+}
+
+// "Remember a mapping per filename shape": keyed on a hash of the header row,
+// so any export with the same columns gets the previous mapping pre-filled.
+model ImportMapping {
+  headerSignature String   @id @map("header_signature") @db.VarChar(40)
+  mapping         Json
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@map("import_mappings")
 }

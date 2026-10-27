@@ -17,8 +17,10 @@ export interface NavItem {
 
 export const NAV_ITEMS: NavItem[] = [
   { href: '/dashboard', label: 'Dashboard', icon: 'LayoutDashboard', permission: 'campaigns.read', built: true },
-  { href: '/contacts', label: 'Contacts', icon: 'Users', permission: 'contacts.read', built: false, phase: 2 },
-  { href: '/lists', label: 'Lists', icon: 'ListChecks', permission: 'contacts.read', built: false, phase: 2 },
+  { href: '/contacts', label: 'Contacts', icon: 'Users', permission: 'contacts.read', built: true },
+  { href: '/lists', label: 'Lists', icon: 'ListChecks', permission: 'contacts.read', built: true },
+  { href: '/import', label: 'Import', icon: 'Upload', permission: 'contacts.write', built: true },
+  { href: '/suppression', label: 'Suppression', icon: 'Ban', permission: 'contacts.read', built: true },
   { href: '/templates', label: 'Templates', icon: 'FileText', permission: 'templates.read', built: false, phase: 3 },
   { href: '/campaigns', label: 'Campaigns', icon: 'Send', permission: 'campaigns.read', built: false, phase: 4 },
   { href: '/events', label: 'Events & RSVP', icon: 'CalendarCheck', permission: 'events.read', built: false, phase: 6 },

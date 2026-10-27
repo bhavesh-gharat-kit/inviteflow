@@ -3,7 +3,7 @@
 Bulk email campaigns and event invitations — hackathon invites to colleges, cricket
 tournament invites to teams, webinar announcements, or a plain email blast.
 
-Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0 and 1 are complete** (see below).
+Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0, 1 and 2 are complete** (see below).
 Per-phase build prompts: [docs/PHASE-PROMPTS.md](docs/PHASE-PROMPTS.md).
 
 This is a separate product from the Python outreach pipeline in
@@ -83,8 +83,33 @@ printing it. Sign in, change the password when prompted, then delete that file.
 - **Mailer** — [src/lib/sending/smtp.ts](src/lib/sending/smtp.ts), built from the Settings
   layer; transport creation is separate from message building so phase 4 can reuse it.
 
-Not yet built: contacts, templates, campaigns, the send queue, tracking, events/RSVP,
-sequences. The sidebar shows these with a `P<n>` badge for the phase they arrive in.
+## What phase 2 built
+
+The audience side. Nothing here sends email.
+
+- **Contacts** (`/contacts`) — search plus filters (state, city, type, source, list, has/no
+  email, status), paginated; detail page with custom fields, list memberships and
+  suppression state; create / edit / delete by hand. A contact may have no email (phone- or
+  website-only prospects) — those are deduplicated on a hash of their details instead.
+- **Lists** (`/lists`) — CRUD with live member counts, add/remove contacts (search, or "add
+  all contacts matching the current filter"), duplicate, export.
+- **Import** (`/import`) — upload CSV/XLSX → column mapping (unmapped columns go to
+  `customFields`; mapping remembered per header shape) → **dry-run preview** with counts of
+  new / duplicate-in-file / already-exists / invalid / suppressed and the first 20 rows as
+  they would be stored → commit under an `ImportBatch`, optionally into a list → **undo**,
+  which deletes exactly what that batch created. Streams the file and writes in chunks.
+- **Suppression** (`/suppression`) — add (one or a pasted list), remove, reason + timestamp.
+  Imports never resurrect a suppressed address; phase 4's sender must check it too
+  ([src/lib/sending/suppression.ts](src/lib/sending/suppression.ts)).
+- **Export** — CSV of a list or of any filtered contacts view
+  (`/api/contacts/export?…`), streamed, spreadsheet-formula-safe.
+
+Measured numbers and the decisions behind this phase are in
+[docs/PLAN.md §9c](docs/PLAN.md) — including one thing to read before deploying: the local
+upload provider serves stored import files from `public/`.
+
+Not yet built: templates, campaigns, the send queue, tracking, events/RSVP, sequences. The
+sidebar shows these with a `P<n>` badge for the phase they arrive in.
 
 ---
 

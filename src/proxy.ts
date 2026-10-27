@@ -50,6 +50,8 @@ export const config = {
     '/dashboard/:path*',
     '/contacts/:path*',
     '/lists/:path*',
+    '/import/:path*',
+    '/suppression/:path*',
     '/templates/:path*',
     '/campaigns/:path*',
     '/events/:path*',

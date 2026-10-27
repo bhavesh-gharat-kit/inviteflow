@@ -275,7 +275,9 @@ src/app
   (auth)/login · change-password                 [built]
   (dashboard)/
       dashboard · users · settings · audit-logs  [built]
-      contacts · lists · import · templates
+      contacts · contacts/[id] · lists · lists/[id]           [built, phase 2]
+      import · import/new · import/[id] · suppression         [built, phase 2]
+      templates
       campaigns/[id] · events/[id] · sequences
       reports
   forbidden                                      [built]
@@ -294,7 +296,8 @@ src/lib
   validation/                                            [built]
   sending/smtp.ts · sending/system-emails.ts             [built, phase 1]
   sending/{dispatcher,render,throttle,suppression}.ts
-  contacts/{import,dedup,export}.ts
+  contacts/{import,file-reader,mapping,upload,identity,query,service,lists,export}.ts   [built, phase 2]
+  sending/suppression.ts                                  [built, phase 2 — phase 4's dispatcher calls it]
   events/{rsvp,ics}.ts
 src/proxy.ts                          page guard (Next 16's name for middleware) [built]
 src/utils/upload/                     ported from reliableverify                 [built]
@@ -310,7 +313,7 @@ scripts/worker.ts                     VPS long-running runner
 |---|---|---|
 | 0 | ~~Scaffold, Prisma + MySQL, NextAuth, layouts, Settings layer, port `utils/upload`~~ — **done** | 1 d |
 | 1 | ~~Users, roles, middleware guards, audit log, forced password change~~ — **done** (+ Settings screen and the transactional SMTP mailer) | 2 d |
-| 2 | Contacts, lists, CSV/XLSX import with mapping + dry-run, suppression | 3 d |
+| 2 | ~~Contacts, lists, CSV/XLSX import with mapping + dry-run, suppression~~ — **done** (+ undoable import batches, CSV export) | 3 d |
 | 3 | Templates, merge-tag renderer, live preview, send-test | 2 d |
 | 4 | **Campaigns + queue + dispatcher + both runners + throttle + preview/confirm/pause** | 5 d |
 | 5 | Open/click tracking, unsubscribe page + one-click headers | 2 d |
@@ -370,6 +373,50 @@ pattern — a decision worth taking deliberately rather than as a side effect.
 | **Test email goes only to the signed-in admin's own address** | The endpoint takes no recipient, so it cannot be used to mail third parties. It uses the *saved* settings. |
 | **System email ignores `sendTestMode`** | Credentials are transactional; each send logs which path it took. Phase 4's dispatcher is where test mode diverts mail. |
 | **Delete-user exists (with the same self / last-admin guards)** | The brief names it in the rules; deactivation is still the normal path. Audit rows survive (`userId` is set null). |
+
+## 9c. Decisions taken while building phase 2
+
+| Decision | Why |
+|---|---|
+| **`Contact.email` is nullable**, with a second unique key `identityKey` for contacts that have none | 10,586 of the 21,563 prospect rows have no email. They are real prospects (phone / website outreach) and must not be dropped — but "unique email" alone cannot dedupe them, so a re-import would create all of them twice. `identityKey` is a SHA-1 of name / organisation / phone / city / state / website (+ a custom `address` column if the file has one). It is set only while `email` is null. |
+| **One pass serves both the dry-run and the commit** (`runImport` in `lib/contacts/import.ts`) | The preview numbers come from the exact code that decides what gets written, so they cannot drift from the result. The only difference is whether the writes at the end of each chunk happen. |
+| **Every row lands in exactly one bucket**, tested in this order: invalid → suppressed → duplicate-in-file → already-exists → new | The five counts always sum to the data-row count, which makes "re-import = all duplicates" checkable by arithmetic. A suppressed address is skipped even if it already exists as a contact. |
+| **Already-existing contacts are never updated by an import** | An import is additive. Overwriting hand-edited contacts from a stale file is the dangerous direction; an "update existing" mode can be added behind an explicit option. Existing contacts *do* join the chosen list. |
+| **Suppression is keyed on the email address, not on a Contact row** | A suppressed address stays suppressed when its contact is deleted, re-imported, or never existed. Imports skip suppressed rows (no contact is created); phase 4's dispatcher must call `isSuppressed()` / `filterSuppressed()` from `lib/sending/suppression.ts`. |
+| **Undo is exact because provenance is recorded** | `Contact.importBatchId` = the batch that *created* it; `ContactListMember.importBatchId` is set only on memberships the batch *added*; `ImportBatch.listCreated` marks a list the import made. Undo deletes precisely those (one transaction) and removes a batch-created list only if it is still empty. Contacts and memberships that pre-existed are untouched. Verified by table checksums before/after. |
+| **Rows are written per chunk of 2,000 inside one transaction**, with `createMany({ skipDuplicates })` | On this machine the cost is dominated by commit latency (~250 ms each), so contacts + memberships share one commit per chunk. `skipDuplicates` means a concurrent import costs a row, not the chunk; the shortfall is reported as "already exists". A chunk that fails rolls back and is not counted. |
+| **A failed commit leaves the batch `FAILED` and undoable** | Chunks before the failure are committed; Undo removes exactly those. A failure before anything was written (bad mapping, unreadable file) puts the batch back to `UPLOADED` so it can be retried. |
+| **The batch is claimed atomically** (`UPDATE … WHERE status = 'UPLOADED'`) | A double-click or two tabs cannot import twice — the second gets a 409 (tested with two concurrent commits). |
+| **Column mapping is remembered per header "shape"** (`ImportMapping`, SHA-1 of the sorted, normalised header row) | Any export with the same columns gets its mapping pre-filled, regardless of filename. A standard field is only auto-suggested once, so "Email" and "Alt Email" never both claim `email`. |
+| **`address` is not a platform field** — it lands in `customFields` | §5 does not list one. It still participates in the identity key. Promote it to a column when venue/postal mail needs it. |
+| **Values longer than a column are truncated**, not rejected | Widths mirror the schema (`FIELD_LIMITS`). Nothing in the real data comes near them. |
+| **CSV export neutralises spreadsheet formulas** | Cells starting `=` or `@` (and `+`/`-` unless the cell is a phone-style number) get a leading apostrophe, so a hostile import cannot plant a formula in an exported file. |
+| **Only `.csv` and `.xlsx`; first sheet only** | `.xls` needs a second parser; the upload error says to re-save as `.xlsx`. Other sheets are ignored rather than merged. XLSX is streamed (ExcelJS reader), CSV via `csv-parse`; delimiter (`,` `;` tab `|`) is sniffed from the header line. |
+| **`/import` pages are guarded server-side** for `contacts.write`, not just hidden from the sidebar | Same pattern as `/users`. VIEWERs can browse contacts, lists, suppression and export CSV. |
+
+### Measured on the real file (`master-prospect-list-merged.csv`, 21,563 rows, 4.4 MB)
+
+Dev MariaDB 10.4 on the workstation, Next dev server, one request per step.
+
+| Step | Time |
+|---|---|
+| Upload + read header + sample | 0.3–0.8 s |
+| Dry-run (reads and classifies all rows, writes nothing) | ~2.7 s engine / ~3.2 s wall |
+| Commit, 21,497 contacts + 21,497 list memberships | **~14.4 s engine / ~14.9 s wall** |
+| Re-import of the same file | ~3 s, **0 created** |
+| Undo | ~6.8 s |
+
+Memory is bounded by the chunk, not the file: peak RSS 499 MB for the 21.5k-row file vs 561 MB for a 64.7k-row file (bare Node process, ~170 MB baseline; most of the rest is Prisma's engine buffering 2,000-row statements). 64.7k rows commit in ~51 s.
+
+Counts for the real file: 21,497 created (10,586 with no email), 63 duplicate-in-file, 1 invalid (`hareeshkumartutorials.@gmail.com` — trailing dot in the local part, rejected by the email validator), 2 suppressed (one suppressed address that appears twice in the file). With nothing suppressed it is 21,498 created / 64 duplicates / 1 invalid.
+
+### Known gaps / things to decide
+
+- **Uploaded import files are web-reachable under the local provider.** `utils/upload` writes to `public/uploads/…`, which Next serves statically. The names carry a timestamp and a random suffix, but the URL is not an access control, and the file is a full contact list. `/public/uploads/` is now gitignored. Before this goes anywhere public: store imports outside `public/` and read them through an authenticated route, or use the `s3`/`mediahost` provider with a private bucket.
+- **The 15 MB document limit** (`FILE_RULES`) caps an import at roughly 70k rows of this shape. Raise it deliberately if larger lists are expected.
+- **Import runs inside the request.** Fine on a VPS (`maxDuration` is set to 300 s on the routes); on Vercel's shorter limits a 20k-row import would need to move to a background runner like phase 4's.
+- **An invalid email drops the row** (reported with its row number and reason in the preview), rather than importing the contact without an address. Say so if you would rather keep those as email-less contacts.
+- **Removing a suppression needs only `contacts.write`.** It is audited (`suppression.remove`) and the dialog warns for UNSUBSCRIBED / COMPLAINED addresses; make it admin-only if you want a harder gate.
 
 ## 10. Open items
 

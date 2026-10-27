@@ -14,6 +14,8 @@ import {
   UserCog,
   Settings,
   ScrollText,
+  Upload,
+  Ban,
   Mails,
   type LucideIcon,
 } from 'lucide-react'
@@ -33,6 +35,8 @@ const ICONS: Record<string, LucideIcon> = {
   UserCog,
   Settings,
   ScrollText,
+  Upload,
+  Ban,
 }
 
 export function Sidebar({ role }: { role: string }) {

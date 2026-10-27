@@ -45,3 +45,6 @@ next-env.d.ts
 
 # first-admin bootstrap credentials (see prisma/seed.ts)
 .admin-credentials.txt
+
+# uploaded files (contact lists, attachments) — never commit
+/public/uploads/

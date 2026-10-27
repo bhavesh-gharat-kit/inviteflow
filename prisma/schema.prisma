@@ -443,9 +443,11 @@ model Campaign {
   completedAt DateTime? @map("completed_at")
   pausedAt    DateTime? @map("paused_at")
 
-  lists       CampaignList[]
-  messages    Message[]
-  attachments Attachment[]
+  lists             CampaignList[]
+  messages          Message[]
+  attachments       Attachment[]
+  trackedLinks      TrackedLink[]
+  unsubscribeTokens UnsubscribeToken[]
 
   createdById  String? @map("created_by_id")
   createdBy    User?   @relation("CampaignCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
@@ -519,10 +521,19 @@ model Message {
   // Null on a normal send, so "was this diverted?" is one indexed question.
   divertedTo String? @map("diverted_to") @db.VarChar(190)
 
-  // Phase 5 (tracking) fills these in. Declared now so the table does not change.
+  // Phase 5 tracking. openedAt is the FIRST open; openCount is every hit on the
+  // pixel (proxies and Apple Mail Privacy Protection make it approximate).
   openedAt   DateTime? @map("opened_at")
   openCount  Int       @default(0) @map("open_count")
   clickCount Int       @default(0) @map("click_count")
+
+  // The unguessable id in this message's open-pixel and click URLs: 24 random
+  // bytes, base64url. NOT derived from the id or the address. Null until the
+  // dispatcher is about to send; reused on a retry so a resend keeps its links.
+  trackingToken String? @unique @map("tracking_token") @db.VarChar(32)
+
+  clicks           LinkClick[]
+  unsubscribeToken UnsubscribeToken?
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -583,4 +594,79 @@ model Attachment {
   @@index([campaignId])
   @@index([uploadedById, campaignId])
   @@map("attachments")
+}
+
+// ============================================================================
+// TRACKING (phase 5)
+// ============================================================================
+
+// A destination URL that a campaign's emails may redirect to. The click route
+// 302s ONLY to a row in this table, looked up by (campaign, slug) — the request
+// never supplies a URL, so the redirect cannot be turned into an open redirect.
+model TrackedLink {
+  id         Int      @id @default(autoincrement())
+  campaignId String   @map("campaign_id")
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  // Short random id used in /api/t/c/<token>/<slug>. Only meaningful together
+  // with a message token belonging to the same campaign.
+  slug        String @db.VarChar(16)
+  originalUrl String @map("original_url") @db.Text
+  // sha256 of originalUrl: the dedupe key (a TEXT column cannot be unique).
+  urlHash     String @map("url_hash") @db.Char(64)
+
+  clicks LinkClick[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([campaignId, slug])
+  @@unique([campaignId, urlHash])
+  @@map("tracked_links")
+}
+
+model LinkClick {
+  id Int @id @default(autoincrement())
+
+  linkId Int         @map("link_id")
+  link   TrackedLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+
+  messageId Int     @map("message_id")
+  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  // Kept to tell a person from a link scanner when reading the numbers. No IP.
+  userAgent String? @map("user_agent") @db.VarChar(255)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([linkId])
+  @@index([messageId])
+  @@map("link_clicks")
+}
+
+// One per sent message. The token is the ONLY thing in the URL; the address
+// lives here, server-side, so a pasted or forwarded link reveals nothing.
+// Deliberately outlives its Message and Contact (SetNull, and the address is
+// copied in): a recipient clicking an old email must still be able to opt out
+// after the contact was deleted or the campaign cleaned up.
+model UnsubscribeToken {
+  id    Int    @id @default(autoincrement())
+  token String @unique @db.VarChar(32)
+
+  email String @db.VarChar(190)
+
+  messageId Int?     @unique @map("message_id")
+  message   Message? @relation(fields: [messageId], references: [id], onDelete: SetNull)
+
+  campaignId String?   @map("campaign_id")
+  campaign   Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+
+  // Unsubscribed now  <=>  usedAt set and resubscribedAt null.
+  usedAt         DateTime? @map("used_at")
+  resubscribedAt DateTime? @map("resubscribed_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([campaignId, usedAt])
+  @@index([email])
+  @@map("unsubscribe_tokens")
 }

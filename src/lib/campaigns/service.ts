@@ -14,6 +14,7 @@ import { prisma } from '@/lib/prisma'
 import { writeAudit } from '@/lib/audit'
 import { UserError } from '@/lib/users'
 import { getSetting } from '@/lib/settings'
+import { getBaseUrl } from '@/lib/tracking/service'
 import { discoverVariables, renderTemplate } from '@/lib/templates/render'
 import { assertSmtpConfigured, getSmtpConfig, SmtpNotConfiguredError } from '@/lib/sending/smtp'
 import { syncCampaignAttachments } from '@/lib/sending/attachments'
@@ -266,7 +267,6 @@ const UNSUPPLIED_TAGS: Record<string, string> = {
   'event.startsAt': 'events arrive in phase 6',
   'event.venue': 'events arrive in phase 6',
   rsvp_url: 'tokenized RSVP links arrive in phase 6',
-  unsubscribe_url: 'one-click unsubscribe arrives in phase 5',
 }
 
 /**
@@ -343,6 +343,17 @@ export async function buildPreview(id: string): Promise<CampaignPreview> {
     warnings.push({ message: `{{${t.path}}} has no value yet (${UNSUPPLIED_TAGS[t.path]}) and will render as empty text in every email.` })
   }
 
+  // Every campaign email carries the List-Unsubscribe headers regardless, but a
+  // visible link in the body is what people actually use (and what Gmail/Yahoo
+  // expect to find). Not a blocker: a transactional-style invite may omit it.
+  if (!tags.some((t) => t.path === 'unsubscribe_url')) {
+    warnings.push({ message: 'The template has no {{unsubscribe_url}} link. The one-click header is still sent, but recipients see no visible way to opt out — Gmail and Yahoo expect one.' })
+  }
+  const baseUrl = await getBaseUrl()
+  if (/^https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\])/i.test(baseUrl) && !(testOn || campaign.isTestMode)) {
+    warnings.push({ message: `Public base URL is ${baseUrl}. Tracking and unsubscribe links in these emails will only work on this machine. Set the real URL under Settings → App before a real send.` })
+  }
+
   if (testOn || campaign.isTestMode) {
     warnings.push({
       message: `Test mode is ON: all ${audience.eligible.toLocaleString('en-IN')} emails go to ${testAddresses.join(', ')}. The real audience is not touched.`,
@@ -355,7 +366,13 @@ export async function buildPreview(id: string): Promise<CampaignPreview> {
   // The one fully rendered sample, rendered exactly as the dispatcher will.
   let sample: CampaignPreview['sample'] = null
   if (audience.sample) {
-    const rendered = renderTemplate(campaign.template, { contact: audience.sample, mode: 'send' })
+    // Links are not rewritten in the preview: tracking tokens exist only once a
+    // message is being sent, and a made-up one would 404.
+    const rendered = renderTemplate(campaign.template, {
+      contact: audience.sample,
+      unsubscribeUrl: `${baseUrl}/u/${'x'.repeat(32)}`,
+      mode: 'send',
+    })
     sample = {
       to: testOn || campaign.isTestMode ? `${testAddresses.join(', ')} (test mode — would be ${audience.sample.email})` : audience.sample.email,
       subject: rendered.subject,

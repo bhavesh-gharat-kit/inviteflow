@@ -12,6 +12,8 @@
 //
 // Env:
 //   FAIL_PATTERN  regex; recipients matching it are rejected, to exercise retries
+//   RAW_DIR       when set, every accepted message is also written there in full as
+//                 <n>.eml — phase 5 reads the links and headers back out of these
 //   FAIL_CODE     450 (temporary, retried with backoff) or 550 (permanent). Default 450.
 //
 // Deliberately does not implement STARTTLS, so nodemailer stays in plaintext.
@@ -23,6 +25,8 @@ const port = Number(process.argv[2] ?? 2525)
 const logFile = process.argv[3] ?? '/tmp/smtp-sink.log'
 const failPattern = process.env.FAIL_PATTERN ? new RegExp(process.env.FAIL_PATTERN) : null
 const failCode = process.env.FAIL_CODE ?? '450'
+const rawDir = process.env.RAW_DIR ?? ''
+if (rawDir) fs.mkdirSync(rawDir, { recursive: true })
 
 let accepted = 0
 let rejected = 0
@@ -66,6 +70,7 @@ const server = net.createServer((socket) => {
             JSON.stringify({ at: new Date().toISOString(), to, messageId: msgId, campaign, subject, testMode, intended, bytes: data.length }) + '\n'
           )
         }
+        if (rawDir) fs.writeFileSync(`${rawDir}/${String(accepted + 1).padStart(5, '0')}.eml`, data)
         accepted += rcpts.length
         rcpts = []
         data = ''

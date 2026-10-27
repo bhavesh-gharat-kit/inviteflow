@@ -80,3 +80,38 @@ EOF
   accepts any credentials and the setup script writes non-blank ones.
 - **`SEND_STALE_CLAIM_MINUTES=1`** makes the 10-minute stale-claim reclaim observable in
   seconds. Use it when testing crash recovery; never set it in production.
+
+---
+
+# QA harness — phase 5 (tracking and unsubscribe)
+
+Reproduces the checks recorded in [docs/PLAN.md §9f](../../docs/PLAN.md). Same principle as
+phase 4: judge the result by what the mail server received, not by what the app's tables say.
+
+```bash
+# the sink, now saving every message in full so the links and headers can be read back
+RAW_DIR=/tmp/sink-raw node scripts/qa/smtp-sink.mjs 2525 /tmp/sink.log &
+
+# point SMTP at the sink (backs up the real settings), then the phase 5 fixtures
+npx tsx scripts/qa/phase4-setup.ts --contacts 1
+npx tsx scripts/qa/phase5-setup.ts --contacts 5 --launch      # prints CAMPAIGN_ID=…
+```
+
+The links in the email are built from **Settings → Public base URL**, so it must match the
+server you are testing. A stale server on the same port will happily send untracked mail and
+make every check meaningless — confirm what is listening (`ss -ltnp`) before you start:
+
+```bash
+npm run build && npx next start -p 3102          # a port nothing else is using
+# set appBaseUrl to http://localhost:3102 (Settings, or the settings table), then:
+curl -X POST localhost:3102/api/cron/dispatch -H "x-cron-secret: $CRON_SECRET"
+RAW_DIR=/tmp/sink-raw BASE=http://localhost:3102 npx tsx scripts/qa/phase5-check.ts <campaignId>
+```
+
+`phase5-check.ts` is a **single-run** check: it expects zero opens and an address that is not
+yet suppressed, so make a fresh campaign (`phase5-setup.ts`) for each run. It leaves one
+address unsubscribed; run `phase5-setup.ts --launch` again and dispatch to confirm the next
+campaign skips it (preview shows `dropped.suppressed = 1`, and the sink log has no mail to it).
+
+Clean up: `phase5-teardown.ts --yes`, `phase4-teardown.ts --yes`, `phase4-restore.ts`, and
+delete the `appBaseUrl` settings row if you added one.

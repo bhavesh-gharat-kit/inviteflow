@@ -162,9 +162,11 @@ Grouped; field lists are indicative, not final.
 - `Attachment` — name, storageUrl, size, mimeType, provider (via `utils/upload`)
 
 **Tracking**
-- `TrackedLink` — campaignId, originalUrl, slug
-- `LinkClick` — messageId, trackedLinkId, clickedAt, userAgent, ip
-- `UnsubscribeToken` — contactId, token (indexed), usedAt
+- `TrackedLink` — campaignId, slug, originalUrl, urlHash; unique (campaignId, slug) and (campaignId, urlHash)
+- `LinkClick` — linkId, messageId, userAgent, createdAt (no IP stored)
+- `UnsubscribeToken` — token (unique, random), email, messageId?, campaignId?, usedAt, resubscribedAt.
+  Outlives its message and contact on purpose; the address lives here, never in a URL.
+- `Message.trackingToken` — the random id in that message's pixel and click URLs
 
 **Events & RSVP**
 - `Event` — name, type `HACKATHON|TOURNAMENT|WEBINAR|SEMINAR|CUSTOM`, description, startsAt,
@@ -284,14 +286,15 @@ src/app
       reports
   forbidden                                      [built]
   rsvp/[token]                        public, tokenized
-  u/[token]                           public unsubscribe
+  u/[token]                           public unsubscribe page (a route handler, not a page) [built, phase 5]
   api/auth/[...nextauth]                         [built]
   api/auth/change-password                       [built]
   api/**                              CRUD, all behind requirePermission()
   api/campaigns/**                    CRUD + launch/actions/progress [built, phase 4]
   api/cron/dispatch                   sender chunk   (CRON_SECRET)  [built, phase 4]
   api/cron/sequences                  follow-up pass (CRON_SECRET)
-  api/t/o/[token] · api/t/c/[token]/[slug]
+  api/t/o/[token] · api/t/c/[token]/[slug]               [built, phase 5]
+  api/t/u/[token] · api/t/u/[token]/resubscribe          [built, phase 5 — the List-Unsubscribe POST target]
   api/rsvp/[token]
 src/lib
   prisma.ts · auth.ts · settings.ts · rbac.ts · nav.ts   [built]
@@ -303,6 +306,7 @@ src/lib
   templates/{render,tags,service,starter,contact-options}.ts   [built, phase 3]
   contacts/{import,file-reader,mapping,upload,identity,query,service,lists,export}.ts   [built, phase 2]
   sending/suppression.ts                                  [built, phase 2 — phase 4's dispatcher calls it]
+  tracking/{tokens,links,service}.ts                      [built, phase 5]
   events/{rsvp,ics}.ts
 src/proxy.ts                          page guard (Next 16's name for middleware) [built]
 src/utils/upload/                     ported from reliableverify                 [built]
@@ -321,7 +325,7 @@ scripts/worker.ts                     VPS long-running runner                   
 | 2 | ~~Contacts, lists, CSV/XLSX import with mapping + dry-run, suppression~~ — **done** (+ undoable import batches, CSV export) | 3 d |
 | 3 | ~~Templates, merge-tag renderer, live preview, send-test~~ — **done** | 2 d |
 | 4 | ~~Campaigns, the MySQL queue, `dispatchChunk()` + both runners, throttle, preview/confirm/pause~~ — **done** | 5 d |
-| 5 | Open/click tracking, unsubscribe page + one-click headers | 2 d |
+| 5 | ~~Open/click tracking, unsubscribe page + one-click headers~~ — **done** (+ per-campaign engagement stats, resubscribe, preview warnings) | 2 d |
 | 6 | Events, tokenized RSVP pages, form schema, responses dashboard, .ics, exports | 4 d |
 | 7 | Follow-up sequences | 2 d |
 | 8 | Reports dashboard, IMAP bounce poller, Docker Compose + Vercel deploy docs | 3 d |
@@ -333,8 +337,9 @@ Phase 4 is the one that matters — everything else is CRUD around it. A usable 
 exists at the end of phase 4; phase 6 is what makes it an *invitation* platform.
 
 Phase 4 is now in. The platform can send a campaign end to end on a VPS or on a
-serverless host from the same `dispatchChunk()`; what is still missing before a real
-10k send is tracking and unsubscribe (phase 5) and bounce handling (phase 8).
+serverless host from the same `dispatchChunk()`. Phase 5 adds tracking and one-click
+unsubscribe; what is still missing before a real 10k send is bounce handling (phase 8)
+and the deliverability must-dos in section 9.
 
 ---
 
@@ -513,6 +518,61 @@ only against the database). 200 QA contacts, `example.test` addresses.
 Not verified by clicking: the campaign screens themselves (create form, preview, typed-count
 modal, live view) were exercised through their server functions and API guards, and they
 typecheck, lint and build, but the browser walk-through needs an interactive sign-in.
+
+## 9f. Decisions taken while building phase 5
+
+| Decision | Why |
+|---|---|
+| **Tokens are 24 random bytes (base64url, 32 chars), stored in the database** | Not an HMAC or hash of the address or message id: those can be recomputed, enumerated, or tested against a guess, and an incrementing id is trivially walkable. A random token carries no information at all. The address sits beside the token in `unsubscribe_tokens`; **no URL contains it**. A malformed token never reaches the database (shape check first). `TOKEN_SECRET` is therefore not used by phase 5 — it is reserved for anything in phase 6 that genuinely needs signing. |
+| **Two tokens per message: tracking and unsubscribe** | The pixel/click token ends up in image requests, proxies and scanner logs; the unsubscribe token authorises a state change. Separate values keep a leaked pixel URL from being a way to unsubscribe someone. Both are created just before the send and **reused on a retry**, so a resend does not put a second set of URLs in circulation. |
+| **The click route redirects only to a `TrackedLink` row** | Resolved as token → message → campaign, then (campaign, slug) → link. The request supplies no URL, no `?url=` is read, and a slug belonging to another campaign resolves to nothing. The stored URL is re-validated as plain `http(s)` at redirect time as well, so even a bad row cannot send someone to `javascript:`. |
+| **Link rewriting is a hand-written scanner over `<a href>` only** | Matches the renderer's no-dependency style. It walks attributes in order, so `title="… href=…"` and `data-href` are never mistaken for a link, and `>` inside a quoted attribute does not end the tag. Everything outside the `href` value is copied through byte for byte. Hrefs are entity-decoded before storage (`&amp;` → `&`) and the replacement is re-encoded. Only absolute `http(s)` URLs are tracked — that single rule excludes `mailto:`, `tel:`, `#anchors`, relative paths, `javascript:` and `data:`. The unsubscribe link and anything already under this app's `/u/` or `/api/t/` is left alone. Covered by 10 unit tests (`src/lib/tracking/links.test.ts`, which also covers the tokens). |
+| **Only the HTML part is rewritten** | A plain-text link would need a visible, ugly tracking URL and is rarely clicked. The text part keeps the original links and gets the plain unsubscribe URL, so text-only readers are untracked by design. |
+| **Same URL twice in one email, or across a campaign, shares one `TrackedLink`** | Deduplicated on `(campaignId, sha256(url))`. Caveat: a URL that embeds a per-recipient merge tag (`?org={{contact.organisation}}`) is a different URL for each recipient, so the per-link table fragments — one row per distinct rendered URL. |
+| **`/u/[token]` is a route handler returning HTML, not a React page** | The build showed it prerendered with a streamed shell, so `notFound()` produced a **200** "soft 404" — caught by the acceptance check, fixed before it shipped. A handler sets the status explicitly, works with no JavaScript, carries a nonce-only CSP, `no-store`, `noindex`, `no-referrer` and `X-Frame-Options: DENY`, and has no framework runtime to hydrate. |
+| **One click, but the unsubscribe is a POST the page makes, not a side effect of the GET** | Mail-security scanners and link prefetchers fetch every URL in a message; a GET that mutates would opt out people who never clicked. The page POSTs for the recipient as it loads, so a human gets one click, while a client that does not run scripts sees only a button. **Verified:** a plain `GET /u/<token>` leaves the address unsuppressed. Residual risk, stated plainly: a scanner that runs a full headless browser would still fire it — "Resubscribe" on the confirmation page is the recovery. |
+| **`List-Unsubscribe` points at `/api/t/u/<token>`, not at the page** | A page and a `POST` handler cannot share a route segment, and RFC 8058 needs a POST target that answers `2xx` unauthenticated. A `GET` there simply redirects to the page. The route is outside the `proxy.ts` matcher, so nothing in it can ask for a session. |
+| **Unsubscribe never downgrades, resubscribe never lifts a bounce** | `createMany skipDuplicates` leaves an existing `BOUNCED`/`COMPLAINED`/`MANUAL` row as it was, and resubscribe deletes only `reason = 'UNSUBSCRIBED'`. Pressing "Resubscribe" on an old email must not make a bounced address mailable. |
+| **`UnsubscribeToken` outlives its message and contact** | `messageId`/`campaignId` are `SetNull`, and the address is copied in. A recipient clicking an old email after the contact was deleted or the campaign cleaned up must still be able to opt out. |
+| **Open pixel never 500s, and abandons a slow database after 1.5 s** | Rule one: an email client must not get an error. An unknown token is the only 404; an internal failure still returns the GIF. `HEAD` is answered but not counted. The count is one atomic `UPDATE … open_count + 1, opened_at = COALESCE(opened_at, UTC_TIMESTAMP(3))` (`UTC_TIMESTAMP`, per the phase 4 lesson), and its affected-row count is how an unknown token is told apart. |
+| **Click recording is best-effort once the destination is known** | If the click row cannot be written the person is still redirected. A lookup failure (database down) answers `503` with a retry hint rather than a stack trace. |
+| **Test mode tracks, and unsubscribes the *intended* recipient** | The mail is diverted to the tester but its tokens belong to the real contact, so the numbers land on real `Message` rows. That is what lets a test prove the whole path, but it means **clicking Unsubscribe in a test email unsubscribes that real contact**. The stats panel says so on test-mode campaigns. |
+| **The numbers are labelled for what they are** | Clicks lead (a person did something); opens are muted and titled "approximate" with the reasons beside them — Apple Mail Privacy Protection inflates them, image blocking deflates them — and the click note admits that link scanners add a few clicks no person made. Rates are of *sent*, and the panel says "sent" is not "delivered" until phase 8. |
+| **Preview warns instead of blocks** | A template with no `{{unsubscribe_url}}` (the headers still go out, but there is no visible opt-out) and a `localhost` base URL on a non-test send both raise warnings the typed-count confirmation accepts. The preview sample uses a placeholder unsubscribe URL and does not rewrite links, since tokens exist only at send time. |
+| **`List-Unsubscribe-Post` must be inside the DKIM signature** | Gmail checks this. DKIM signing is done by the mail host, not this app — confirm with whoever runs `mail.kumarinfotech.com` that those two headers are in its signed-header list (section 9). |
+
+### Verified (phase 5)
+
+Checked with `scripts/qa/phase5-check.ts` against messages the SMTP sink **actually received**
+(`RAW_DIR` makes the sink save each one in full), over real HTTP with no cookies, and then
+in the database. 40+ assertions, all passing on the final run:
+
+| Claim | Result |
+|---|---|
+| **Headers on the wire** | Both `List-Unsubscribe: <…/api/t/u/<token>>` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click` present on **every** message. |
+| **Rewriting** | Three `http(s)` links became `/api/t/c/<token>/<slug>`; `mailto:`, `tel:`, `#top` and the unsubscribe link were untouched; the original destination no longer appears anywhere in the HTML; the URL used twice shared one slug; each message had its own token; the plain-text part kept its links. |
+| **Tokens leak nothing** | No URL in the mail contains the address, its percent-encoding, or its base64; tokens are 32 URL-safe characters. |
+| **Open** | `GET` the pixel → `200 image/gif`, `no-store`, **135 ms**; `open_count = 1` with `opened_at` set on that `Message` only; a second hit gave `2` and left `opened_at` unchanged; `HEAD` did not count. |
+| **Click** | `302` to the stored original (entity-decoded), `clickCount = 1`, one `link_clicks` row pointing at the right message and link; the second link went to its own destination. |
+| **Redirect cannot be steered** | Eight attempts — `?url=`, `?redirect=`, `?to=`, an absolute URL or `//host` as the slug, `..%2F` traversal, an absolute URL as the token, an unknown token, an unknown slug, a trailing path segment — none produced a `Location` at the attacker host; the first (extra params on a valid link) still went to the stored URL, the rest `404`. **Another campaign's slug under this campaign's token → 404** (checked directly), and a deliberately poisoned row containing `javascript:` was refused. |
+| **Forged / unknown tokens** | Pixel (valid-shape unknown, malformed, `%00`, 5,000 characters), `/u/<token>`, and the one-click `POST` all return a clean `404` with no stack trace. |
+| **Unsubscribe** | An unauthenticated one-click `POST` wrote `Suppression(reason = UNSUBSCRIBED)` and returned `200`; a repeat was idempotent. A plain `GET` of the page did **not** suppress. The page masks the address (`q***@example.test`). In a real browser with JavaScript on, opening the link unsubscribed in one step under the CSP with no console errors; **Resubscribe** restored the address and reloading did not re-unsubscribe. |
+| **A later campaign skips it** | A second campaign over the same list: preview `eligible = 4, dropped.suppressed = 1`; 4 sent; **the sink log has no mail to the unsubscribed address**. |
+| **Resubscribe is narrow** | With the suppression changed to `BOUNCED`, pressing Resubscribe left it `BOUNCED`. |
+| **Stats UI** | Rendered in the browser against the real data: 1 unique clicker / 7 clicks across 2 links, opens labelled approximate. |
+| **`typecheck`, `lint`, `test`, `build`** | All clean — 28 tests (18 renderer + 10 tracking). |
+
+One real failure was caught on the way: the first run of the check returned **200** for an unknown
+`/u/<token>` and for a malformed one. That is the soft-404 above, and is why the page became a
+route handler. (A second early run exercised a stale server that predated the change and sent
+untracked mail; the QA campaign was discarded and the run repeated on a server confirmed to be
+on the new build — noted because a check that passes against the wrong binary proves nothing.)
+
+Not done, stated plainly: **no real mailbox was involved** — nothing was opened in Gmail, Apple
+Mail or Outlook, so how those clients treat the pixel, the headers and the image proxy is
+documented behaviour, not something measured here. The one-click `POST` was sent by `fetch`,
+not by a real provider's servers. Bot/scanner clicks are recorded with the user-agent but
+not filtered out.
 
 ## 10. Open items
 

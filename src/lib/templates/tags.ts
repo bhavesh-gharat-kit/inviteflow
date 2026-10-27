@@ -30,7 +30,7 @@ export const EVENT_TAGS: TagDef[] = [
 
 export const LINK_TAGS: TagDef[] = [
   { path: 'rsvp_url', label: 'RSVP link', description: 'Per-recipient link (phase 6)' },
-  { path: 'unsubscribe_url', label: 'Unsubscribe link', description: 'Per-recipient, one click (phase 5)' },
+  { path: 'unsubscribe_url', label: 'Unsubscribe link', description: 'Per-recipient, one click' },
 ]
 
 export const ALL_TAGS: TagDef[] = [...CONTACT_TAGS, ...EVENT_TAGS, ...LINK_TAGS]

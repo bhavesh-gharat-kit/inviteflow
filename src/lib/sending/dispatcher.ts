@@ -52,6 +52,7 @@ import { writeAudit } from '@/lib/audit'
 import { getSetting } from '@/lib/settings'
 import { renderTemplate, type RenderContact } from '@/lib/templates/render'
 import { isSuppressed } from '@/lib/sending/suppression'
+import { applyTracking, getBaseUrl, prepareTokens, unsubscribeHeaders } from '@/lib/tracking/service'
 import { loadCampaignAttachments, type LoadedAttachment } from '@/lib/sending/attachments'
 import {
   assertSmtpConfigured,
@@ -466,6 +467,7 @@ export async function dispatchChunk(options: DispatchOptions): Promise<DispatchR
   const campaignById = new Map(active.map((c) => [c.id, c]))
 
   let stop: DispatchStop = 'chunk-complete'
+  let trackingBase: string | null = null
 
   try {
     for (let i = 0; i < claimed.length; i++) {
@@ -569,9 +571,24 @@ export async function dispatchChunk(options: DispatchOptions): Promise<DispatchR
         continue
       }
 
-      // ─── f. render for this contact, at send time ───────────────────────
+      // ─── f. tokens, then render for this contact, at send time ──────────
+      // Tokens come first because the body's {{unsubscribe_url}} needs one.
+      // Without them there is no working opt-out, so a failure here holds the
+      // message back rather than sending a mail that cannot be unsubscribed from.
+      let tracking: Awaited<ReturnType<typeof prepareTokens>>
+      try {
+        tracking = await prepareTokens(msg, recipient, trackingBase ??= await getBaseUrl())
+      } catch (err) {
+        result.released += await releaseMany(remaining)
+        result.error = `could not create tracking tokens: ${err instanceof Error ? err.message : String(err)}`
+        console.error(`[dispatch] ${result.error}`)
+        stop = 'smtp-error'
+        break
+      }
+
       const rendered = renderTemplate(campaign.template, {
         contact: contact as RenderContact,
+        unsubscribeUrl: tracking.urls.unsubscribePage,
         mode: 'send',
       })
       // Tags with no value render empty and were shown on the preview screen.
@@ -597,6 +614,16 @@ export async function dispatchChunk(options: DispatchOptions): Promise<DispatchR
         break
       }
       const deliverTo = testMode ? testEmails : [recipient]
+
+      // Click rewriting and the open pixel apply to the HTML part only. Best
+      // effort: if the link table is unreachable the mail still goes, untracked,
+      // with the unsubscribe link and headers intact.
+      let html = rendered.html
+      try {
+        html = (await applyTracking(rendered.html, { campaignId: campaign.id, base: trackingBase!, trackingToken: tracking.trackingToken, urls: tracking.urls })).html
+      } catch (err) {
+        console.error(`[dispatch] message ${msg.id}: link tracking skipped: ${err instanceof Error ? err.message : err}`)
+      }
 
       // ─── the per-domain-per-minute cap ──────────────────────────────────
       // Measured on the domain actually being mailed, which is what the cap
@@ -643,12 +670,14 @@ export async function dispatchChunk(options: DispatchOptions): Promise<DispatchR
           // [TEST] makes a diverted mail unmistakable in the tester's inbox;
           // the Message row still records the real rendered subject.
           subject: testMode ? `[TEST] ${rendered.subject}` : rendered.subject,
-          html: rendered.html,
+          html,
           text: rendered.text,
           attachments: attachments.map((a) => ({ filename: a.filename, content: a.content, contentType: a.contentType })),
           headers: {
             'X-InviteFlow-Campaign': campaign.id,
             'X-InviteFlow-Message': String(msg.id),
+            // Gmail / Yahoo bulk-sender rules: both headers, https one-click endpoint.
+            ...unsubscribeHeaders(tracking.urls.unsubscribeOneClick),
             ...(testMode ? { 'X-InviteFlow-Test-Mode': 'true', 'X-InviteFlow-Intended-Recipient': recipient } : {}),
           },
         })

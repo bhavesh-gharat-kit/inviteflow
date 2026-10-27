@@ -7,6 +7,8 @@ import { can, getSessionUser } from '@/lib/rbac'
 import { campaignProgress, getCampaign } from '@/lib/campaigns/service'
 import { CampaignLive } from '@/components/campaigns/CampaignLive'
 import { StatusBadge } from '@/components/campaigns/StatusBadge'
+import { CampaignStatsPanel } from '@/components/campaigns/CampaignStats'
+import { campaignStats } from '@/lib/tracking/service'
 
 export const instant = false
 
@@ -24,6 +26,7 @@ export default async function CampaignPage({ params }: { params: Promise<{ id: s
   const isDraft = campaign.status === 'DRAFT'
   // Serialised for the client component, which then polls the same shape.
   const progress = isDraft ? null : JSON.parse(JSON.stringify(await campaignProgress(id)))
+  const stats = isDraft ? null : await campaignStats(id)
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -91,6 +94,7 @@ export default async function CampaignPage({ params }: { params: Promise<{ id: s
       ) : (
         <>
           <CampaignLive initial={progress} canSend={canSend} />
+          {stats && <CampaignStatsPanel stats={stats} isTestMode={campaign.isTestMode} />}
           <div className="card grid gap-4 p-5 sm:grid-cols-2">
             <dl className="space-y-1.5 text-sm">
               <Row label="Confirmed recipient count">{campaign.totalRecipients.toLocaleString('en-IN')}</Row>

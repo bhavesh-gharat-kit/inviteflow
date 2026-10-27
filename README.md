@@ -3,7 +3,7 @@
 Bulk email campaigns and event invitations — hackathon invites to colleges, cricket
 tournament invites to teams, webinar announcements, or a plain email blast.
 
-Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0–4 are complete** (see below).
+Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0–5 are complete** (see below).
 Per-phase build prompts: [docs/PHASE-PROMPTS.md](docs/PHASE-PROMPTS.md).
 
 This is a separate product from the Python outreach pipeline in
@@ -171,8 +171,41 @@ decisions and the known limits. One of those is worth repeating: raw SQL in this
 must use `UTC_TIMESTAMP()`, never `NOW()`, because Prisma stores UTC while MySQL's `NOW()`
 answers in the session time zone.
 
-Not yet built: tracking, unsubscribe, events/RSVP, sequences. The sidebar shows these with a
-`P<n>` badge for the phase they arrive in.
+## What phase 5 built
+
+Tracking and unsubscribe, over plain SMTP — no provider webhooks.
+
+- **Click tracking** — at send time every absolute `http(s)` link in the HTML body is
+  rewritten to `/api/t/c/<token>/<slug>`. `mailto:`, `tel:`, `#anchors` and the unsubscribe
+  link are left alone. The route redirects **only** to a URL stored in `TrackedLink`; it never
+  reads a destination from the request, so it cannot be used as an open redirect.
+- **Open tracking** — a 1×1 GIF at `/api/t/o/<token>`. Answers fast and never errors into an
+  email client. Treat it as approximate (see below).
+- **Unsubscribe** — `/u/<token>`, no login, one click: opening the link unsubscribes and
+  shows a plain confirmation (address masked), with **Resubscribe** for a mistaken click.
+  Every campaign email also carries `List-Unsubscribe` and
+  `List-Unsubscribe-Post: List-Unsubscribe=One-Click`, pointing at an unauthenticated
+  `POST` endpoint (`/api/t/u/<token>`) — what Gmail and Yahoo's bulk-sender rules expect.
+- **Tokens** are 192 random bits, not derived from the address or an id, and no URL contains
+  the recipient's address. An unknown or malformed token is a clean `404`.
+- **Campaign stats** — on the campaign page: unique clickers, unsubscribes, opens, and a
+  per-link breakdown. **Opens are labelled approximate** — Apple Mail Privacy Protection
+  inflates them and image blocking deflates them; clicks are the signal to act on.
+
+Two things to know before relying on it:
+
+- Set **Settings → Public base URL** to the real public URL before a real send. Every
+  tracking and unsubscribe link is built from it; the campaign preview warns when it is
+  `localhost`.
+- In **test mode**, mail goes to the test addresses but its links belong to the real
+  recipients — so clicking *Unsubscribe* in a test email unsubscribes that real contact.
+
+Verification (against what an SMTP sink actually received) and the decisions are in
+[docs/PLAN.md §9f](docs/PLAN.md), including what was *not* tested: no real mailbox
+(Gmail / Apple Mail / Outlook) was involved.
+
+Not yet built: events/RSVP, sequences, reports, bounce handling. The sidebar shows these
+with a `P<n>` badge for the phase they arrive in.
 
 ---
 

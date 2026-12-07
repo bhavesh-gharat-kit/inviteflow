@@ -11,7 +11,7 @@
 //   2. every API route — requirePermission(); a UI-only check is not a check
 
 import { getServerSession } from 'next-auth'
-import { NextResponse } from 'next/server'
+import { connection, NextResponse } from 'next/server'
 import { UserRole, UserStatus } from '@prisma/client'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
@@ -94,6 +94,10 @@ export interface SessionUser {
  * on the very next request rather than when the 8-hour token expires.
  */
 export async function getSessionUser(): Promise<SessionUser | null> {
+  // next-auth calls crypto.randomBytes before it touches cookies(), which Next
+  // 16 rejects during prerender ("unstable value"). Mark the read request-time
+  // first, so it never runs in the prerender pass.
+  await connection()
   const session = await getServerSession(authOptions)
   if (!session?.user?.id) return null
 

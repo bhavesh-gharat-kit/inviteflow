@@ -281,6 +281,15 @@ Further accounts: the Users screen, or
 npm run user:create -- --email a@b.com --name "A B" --role MANAGER
 ```
 
+Locked out, or the only admin forgot their password:
+
+```bash
+npm run user:reset-password -- --email a@b.com
+```
+
+It sets a temporary password (appended to `.admin-credentials.txt`), forces a
+change at next sign-in, clears any lockout and reactivates the account.
+
 ### Then, in order
 
 1. **Settings → SMTP** — host, user, password, From name and address. The From

@@ -55,6 +55,7 @@ printing it. Sign in, change the password when prompted, then delete that file.
 | `npm run db:studio` | Prisma Studio |
 | `npm run db:seed` | Create the first admin, if none exists |
 | `npm run user:create -- --email a@b.com --name "A B" --role MANAGER` | Create an account from the CLI |
+| `npm run user:reset-password -- --email a@b.com` | Reset a password (and clear a lockout) when nobody can sign in |
 | `npm run worker` | The sending runner (VPS). Long-running loop over `dispatchChunk()`, the follow-up evaluator and the IMAP bounce poller; SIGTERM finishes the current message and releases the rest of its claim |
 | `docker compose up -d --build` | The whole stack: Next.js, MariaDB, migrations and the worker. See [docs/RUNBOOK.md](docs/RUNBOOK.md) |
 

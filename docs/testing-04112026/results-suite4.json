@@ -1,0 +1,158 @@
+[
+  {
+    "id": "TRK-01",
+    "title": "open pixel returns image/gif 200",
+    "ok": true,
+    "detail": "200image/gif"
+  },
+  {
+    "id": "TRK-02",
+    "title": "open pixel is no-cache",
+    "ok": true,
+    "detail": "private, no-store, no-cache, must-revalidate, max-age=0"
+  },
+  {
+    "id": "TRK-03",
+    "title": "open recorded (open_count>=1)",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "TRK-04",
+    "title": "bogus open token returns 404, not 500",
+    "ok": true,
+    "detail": "404"
+  },
+  {
+    "id": "TRK-05",
+    "title": "click redirects 302 to the original URL",
+    "ok": true,
+    "detail": "302 https://example.com/x"
+  },
+  {
+    "id": "TRK-06",
+    "title": "click recorded",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "TRK-07",
+    "title": "unknown link slug does not redirect off-site / 500",
+    "ok": true,
+    "detail": "404 null"
+  },
+  {
+    "id": "TRK-08",
+    "title": "click with bad message token: no open redirect",
+    "ok": true,
+    "detail": "404 null"
+  },
+  {
+    "id": "UNS-01",
+    "title": "unsubscribe page loads, does not unsubscribe on GET alone",
+    "ok": true,
+    "detail": "200"
+  },
+  {
+    "id": "UNS-02",
+    "title": "one-click POST unsubscribes (RFC 8058)",
+    "ok": true,
+    "detail": "200"
+  },
+  {
+    "id": "UNS-03",
+    "title": "address is suppressed",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "UNS-04",
+    "title": "second unsubscribe is idempotent",
+    "ok": true,
+    "detail": "200"
+  },
+  {
+    "id": "UNS-05",
+    "title": "resubscribe works",
+    "ok": true,
+    "detail": "303"
+  },
+  {
+    "id": "UNS-06",
+    "title": "resubscribe lifts suppression",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "UNS-07",
+    "title": "bad unsubscribe token -> 404 not 500",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "RSVP-01",
+    "title": "RSVP page loads",
+    "ok": true,
+    "detail": "200"
+  },
+  {
+    "id": "RSVP-02",
+    "title": "RSVP page sends a CSP and no-store",
+    "ok": true,
+    "detail": "default-src 'none'; img-src 'self' https: data:; style-src 'nonce-fs1eh9XMS+P+5dwx4+RZ6Q=='; form-action 'self'; base-ur"
+  },
+  {
+    "id": "RSVP-03",
+    "title": "bad token -> 404",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "RSVP-04",
+    "title": "GET marks invitation VIEWED",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "RSVP-05",
+    "title": "accept without required fields rejected, not saved",
+    "ok": true,
+    "detail": "400"
+  },
+  {
+    "id": "RSVP-06",
+    "title": "capacity 1: first accepted, second waitlisted",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "RSVP-07",
+    "title": "unknown answer key \"evil\" not stored",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "RSVP-08",
+    "title": "HTML in answer is escaped when re-rendered",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "RSVP-09",
+    "title": "viewer can export responses (xlsx)",
+    "ok": true,
+    "detail": "200application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  },
+  {
+    "id": "RSVP-10",
+    "title": "viewer cannot promote",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "RSVP-11",
+    "title": "per-token POST limit (10 per 10 min fixed window; 25 tries span at most 2 windows) returns 429",
+    "ok": true,
+    "detail": "303,303,303,303,303,303,303,303,303,429,429,429,429,429,429,429,429,429,429,429,429,429,429,429,429"
+  }
+]

@@ -1,0 +1,308 @@
+[
+  {
+    "id": "SET-01",
+    "title": "settings GET never returns secret values",
+    "ok": true,
+    "detail": "secret leaked?"
+  },
+  {
+    "id": "SET-02",
+    "title": "unknown setting key rejected (strict)",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "SET-03",
+    "title": "int setting rejects text",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "SET-04",
+    "title": "int setting rejects negative",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "SET-05",
+    "title": "bool setting rejects garbage",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "SET-06",
+    "title": "batch size 0 is accepted? (could stall sending) - record",
+    "ok": true,
+    "detail": "200 {\"ok\":true,\"changed\":[\"sendBatchSize\"]}"
+  },
+  {
+    "id": "SET-07",
+    "title": "SMTP port 99999999 (out of range) accepted? - record",
+    "ok": true,
+    "detail": "200 {\"ok\":true,\"changed\":[\"smtpPort\"]}"
+  },
+  {
+    "id": "SET-08",
+    "title": "appBaseUrl \"not a url\" accepted? (breaks every email link) - record",
+    "ok": true,
+    "detail": "200 {\"ok\":true,\"changed\":[\"appBaseUrl\"]}"
+  },
+  {
+    "id": "SET-09",
+    "title": "quiet hours \"banana\" accepted? - record",
+    "ok": true,
+    "detail": "200 {\"ok\":true,\"changed\":[\"sendQuietHours\"]}"
+  },
+  {
+    "id": "SET-10",
+    "title": "from email \"not-an-email\" accepted? - record",
+    "ok": true,
+    "detail": "200 {\"ok\":true,\"changed\":[\"mailFromEmail\"]}"
+  },
+  {
+    "id": "SET-11",
+    "title": "manager gets 403 on test-email",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "AUD-01",
+    "title": "audit log lists entries",
+    "ok": true,
+    "detail": "200 {\"logs\":[{\"id\":\"cmw1y561d00x7cpbkd28kvnv1\",\"userId\":\"cmw1xesjg0000cpnogdydq4jq\",\"action\":\"settings.update\",\"entity\":\"Setting\",\"entityId\":null,\"meta\":{\"changed\":[{\"key\":\"mailFromEmail\",\"from\":\"not-"
+  },
+  {
+    "id": "AUD-02",
+    "title": "audit filters work",
+    "ok": true,
+    "detail": "200 {\"logs\":[{\"id\":\"cmw1y55g500wncpbkcxdpsbk2\",\"userId\":\"cmw1xeu5i0000cprcl3f6zlbq\",\"action\":\"user.login\",\"entity\":null,\"entityId\":null,\"meta\":null,\"i"
+  },
+  {
+    "id": "AUD-03",
+    "title": "bad date filter does not 500",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "AUD-04",
+    "title": "audit records settings change",
+    "ok": true,
+    "detail": "campaign.cancel\ncampaign.complete\ncampaign.create\ncampaign.launch\ncampaign.pause\ncampaign.resume\ncampaign.update\ncontact.create\ncontact.delete\ncontact.update\ncontacts.export\nevent.create\nevent.update\nimport.commit\nimport.discard\nimport.undo\nimport.upload\ninvitation.promote\nlist.create\nlist.delete\nli"
+  },
+  {
+    "id": "AUD-05",
+    "title": "audit has no password/secret in meta",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "RPT-campaigns",
+    "title": "report export campaigns",
+    "ok": true,
+    "detail": "200 application/vnd.openxmlformats-officedocument.spreadsheetml.sheet len=13806"
+  },
+  {
+    "id": "RPT-daily",
+    "title": "report export daily",
+    "ok": true,
+    "detail": "200 application/vnd.openxmlformats-officedocument.spreadsheetml.sheet len=13812"
+  },
+  {
+    "id": "RPT-bounces",
+    "title": "report export bounces",
+    "ok": true,
+    "detail": "200 application/vnd.openxmlformats-officedocument.spreadsheetml.sheet len=13798"
+  },
+  {
+    "id": "RPT-events",
+    "title": "report export events",
+    "ok": true,
+    "detail": "200 application/vnd.openxmlformats-officedocument.spreadsheetml.sheet len=13800"
+  },
+  {
+    "id": "RPT-sendtimes",
+    "title": "report export sendtimes",
+    "ok": true,
+    "detail": "200 application/vnd.openxmlformats-officedocument.spreadsheetml.sheet len=13825"
+  },
+  {
+    "id": "RPT-bad",
+    "title": "report export bad section does not 500",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "RPT-days",
+    "title": "days=-1 / days=abc do not 500",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "PW-01",
+    "title": "new account has forcePasswordChange=true in session",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "PW-02",
+    "title": "forced-change user redirected away from /dashboard",
+    "ok": true,
+    "detail": "307 /change-password"
+  },
+  {
+    "id": "PW-03",
+    "title": "forced-change user can still call data APIs (gate is page-level only) - record",
+    "ok": true,
+    "detail": "status 403"
+  },
+  {
+    "id": "PW-04",
+    "title": "wrong current password rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "PW-05",
+    "title": "weak new password (short) rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "PW-06",
+    "title": "new password without digit rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "PW-07",
+    "title": "mismatched confirm rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "PW-08",
+    "title": "same as current rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "PW-09",
+    "title": "valid change succeeds",
+    "ok": true,
+    "detail": "200 {\"ok\":true}"
+  },
+  {
+    "id": "PW-10",
+    "title": "old password no longer works",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "PW-11",
+    "title": "existing session after change picks up flag after update()",
+    "ok": true,
+    "detail": "forcePasswordChange=true (stale until client calls update)"
+  },
+  {
+    "id": "PW-12",
+    "title": "anonymous change-password -> 401",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "SEQ-11",
+    "title": "enrol list into sequence",
+    "ok": true,
+    "detail": "200 {\"result\":{\"candidates\":2,\"enrolled\":2,\"alreadyEnrolled\":0,\"skippedSuppressed\":0,\"skippedNoEmail\":0}}"
+  },
+  {
+    "id": "SEQ-12",
+    "title": "pause sequence",
+    "ok": true,
+    "detail": "200 {\"ok\":true,\"active\":false}"
+  },
+  {
+    "id": "SEQ-13",
+    "title": "viewer cannot enrol",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "SEQ-14",
+    "title": "cron sequences with secret",
+    "ok": true,
+    "detail": "200 {\"ok\":true,\"runner\":\"cron\",\"budgetMs\":45000,\"now\":\"2026-11-04T10:01:09.182Z\",\"enrolled\":0,\"stoppedBySweep\":0,\"examined\":0,\"enqueued\":0,\"skipped\":0,\"deferred\":0,\"stopped\":{},\"errors\":0,\"stop\":\"done\",\"ms\":13}"
+  },
+  {
+    "id": "BNC-01",
+    "title": "cron bounces with secret (IMAP poll)",
+    "ok": true,
+    "detail": "200 {\"ok\":true,\"runner\":\"cron\",\"budgetMs\":45000,\"stop\":\"nothing-new\",\"mailbox\":\"info@batchly.kumarinfotech.com@mail.kumarinfotech.com/INBOX\",\"examined\":0,\"reports\":0,\"recorded\":0,\"duplicates\":0,\"hard\":0,\"soft\":0,\"autoReplies"
+  },
+  {
+    "id": "CMP-16",
+    "title": "launch scheduled campaign -> SCHEDULED",
+    "ok": true,
+    "detail": "200 {\"status\":\"SCHEDULED\",\"enqueued\":2,\"isTestMode\":true,\"scheduledAt\":\"2026-11-05T10:01:14.584Z\"}"
+  },
+  {
+    "id": "CMP-17",
+    "title": "pause scheduled",
+    "ok": true,
+    "detail": "200 {\"ok\":true,\"status\":\"PAUSED\"}"
+  },
+  {
+    "id": "CMP-18",
+    "title": "resume",
+    "ok": true,
+    "detail": "200 {\"ok\":true,\"status\":\"SENDING\"}"
+  },
+  {
+    "id": "CMP-19",
+    "title": "cancel",
+    "ok": true,
+    "detail": "200 {\"ok\":true,\"status\":\"CANCELLED\",\"abandoned\":2}"
+  },
+  {
+    "id": "CMP-20",
+    "title": "bad action rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "ATT-01",
+    "title": "attach small PDF",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "ATT-02",
+    "title": ".exe attachment rejected",
+    "ok": true,
+    "detail": "400 {\"error\":\"Invalid file type \\\"application/x-msdownload\\\" for document. Allowed: application/pdf, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.openxmlformats-officedocument.spre"
+  },
+  {
+    "id": "ATT-03",
+    "title": "oversize attachment (16MB > 15MB cap) rejected",
+    "ok": true,
+    "detail": "400 {\"error\":\"File too large (16.00 MB). Maximum for documents: 15 MB.\"}"
+  },
+  {
+    "id": "ATT-04",
+    "title": "double extension .pdf.exe rejected",
+    "ok": false,
+    "detail": "201 {\"attachment\":{\"id\":\"cmw1y5j4800ymcpbkmgasaz75\",\"name\":\"invoice.pdf.exe\",\"size\":2,\"mimeType\":\"application/pdf\"}}"
+  },
+  {
+    "id": "BAN-01",
+    "title": "SVG banner (script vector) rejected",
+    "ok": true,
+    "detail": "400 {\"error\":\"Invalid file type \\\"image/svg+xml\\\" for image. Allowed: image/jpeg, image/png, image/webp\"}"
+  },
+  {
+    "id": "BAN-02",
+    "title": "fake PNG (bad magic bytes) rejected",
+    "ok": true,
+    "detail": "400 {\"error\":\"Input buffer contains unsupported image format\"}"
+  }
+]

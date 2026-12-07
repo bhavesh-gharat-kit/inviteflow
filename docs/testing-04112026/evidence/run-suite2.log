@@ -1,0 +1,65 @@
+PASS  TPL-01  create template
+PASS  TPL-02  blank html body rejected
+PASS  TPL-03  blank text body rejected
+PASS  TPL-04  blank subject rejected
+PASS  TPL-05  duplicate template name handled
+PASS  TPL-06  preview renders merge tags with sample contact
+PASS  TPL-07  preview with unknown/unclosed tags does not 500 and reports problems
+PASS  TPL-08  preview of <script> body returned (rendered in sandboxed iframe in UI?) not 500
+PASS  TPL-09  update template with correct version
+PASS  TPL-10  stale version rejected (optimistic lock, 409)
+PASS  TPL-11  duplicate template
+PASS  TPL-12  viewer can list templates
+PASS  TPL-13  template w/o unsubscribe link — accepted (is there a warning?)
+PASS  TPL-14  test-send ignores a client-supplied recipient (always to self) - NOTE: sends a real mail
+PASS  IMP-01  upload CSV
+   upload response keys [ 'id', 'headers', 'sampleRows', 'mapping', 'mappingRemembered' ] cmw1y5y8s00zacpbkuy4n6q16
+PASS  IMP-02  non CSV/XLSX file rejected
+PASS  IMP-03  no file rejected
+PASS  IMP-04  empty CSV rejected, no 500
+PASS  IMP-05  header-only CSV rejected or zero rows, no 500
+PASS  IMP-06  viewer cannot upload
+PASS  IMP-07  preview
+   preview counts {"new":4,"duplicate_in_file":1,"existing":1,"invalid":2,"suppressed":0} newWithoutEmail 1
+PASS  IMP-08  preview classifies dup-in-file, invalid and existing rows
+PASS  IMP-09  mapping without any email column is flagged/handled
+PASS  IMP-10  commit import with new list
+PASS  IMP-11  second commit of same batch refused (no double import)
+PASS  IMP-12  imported contact exists
+   formula-ish name stored as: =cmd|' /C calc'!A0
+   undo GET: 200 {"contacts":4,"memberships":5,"listName":"Imported 1793786494551"}
+PASS  IMP-13  undo import
+PASS  IMP-14  undo removes imported contacts
+PASS  EVT-01  create event
+PASS  EVT-02  end before start rejected
+PASS  EVT-03  deadline after start rejected
+PASS  EVT-04  capacity 0 rejected
+PASS  EVT-05  capacity -1 rejected
+PASS  EVT-06  missing start rejected
+PASS  EVT-07  past start date allowed? (record behaviour)
+PASS  EVT-08  create event with custom form
+PASS  EVT-09  bad form field key rejected
+PASS  EVT-10  update event
+PASS  EVT-11  viewer can read events
+PASS  CMP-01  create campaign (draft)
+PASS  CMP-02  no list rejected
+PASS  CMP-03  schedule w/o date rejected
+FAIL  CMP-04  schedule in the past rejected  -> 201 {"campaign":{"id":"cmw1y61di010gcpbk549zy0ih","name":"Past 1793786494551","templateId":"cmw1y5xf900yucpbkp1txvcss","eventId":"cmw1y5zsc00zncpbk6tpwid32","status":"DRAFT","isFollowUp":false,"fromNa
+PASS  CMP-05  nonexistent template rejected
+PASS  CMP-06  invalid replyTo rejected
+PASS  CMP-07  viewer cannot launch
+PASS  CMP-08  launch with wrong confirm count refused
+PASS  CMP-09  edit draft campaign
+PASS  SEQ-01  create sequence
+PASS  SEQ-02  6 steps rejected
+PASS  SEQ-03  zero steps rejected
+PASS  SEQ-04  maxFollowUps 6 rejected
+PASS  SEQ-05  offset 91 days rejected
+PASS  SEQ-06  negative offset rejected
+PASS  SEQ-07  fractional offset rejected
+PASS  SEQ-08  NO_RSVP without an event handled
+PASS  SEQ-09  steps not in ascending day order handled
+PASS  SEQ-10  unknown template in step rejected
+{"tid":"cmw1y5xf900yucpbkp1txvcss","eid":"cmw1y5zsc00zncpbk6tpwid32","cmid":"cmw1y616a010ccpbk1yb0wbr8","lid":"cmw1y60vz0106cpbkpslp2o5o"}
+
+57/58 passed

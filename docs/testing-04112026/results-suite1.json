@@ -1,0 +1,494 @@
+[
+  {
+    "id": "AUTH-01",
+    "title": "wrong password rejected (401)",
+    "ok": true,
+    "detail": "401"
+  },
+  {
+    "id": "AUTH-02",
+    "title": "unknown email gives same status as wrong password",
+    "ok": true,
+    "detail": "401"
+  },
+  {
+    "id": "AUTH-03",
+    "title": "email is case-insensitive at login",
+    "ok": true,
+    "detail": "200"
+  },
+  {
+    "id": "AUTH-04",
+    "title": "email with surrounding spaces still logs in",
+    "ok": true,
+    "detail": "200"
+  },
+  {
+    "id": "AUTH-05",
+    "title": "session endpoint returns user + role, no password hash",
+    "ok": true,
+    "detail": "{\"user\":{\"id\":\"cmw1xesjg0000cpnogdydq4jq\",\"email\":\"qa-admin@example.test\",\"name\":\"QA ADMIN\",\"role\":\"ADMIN\",\"forcePasswordChange\":false},\"expires\":\"2026-11-04T17:58:07.253Z\"}"
+  },
+  {
+    "id": "AUTH-06",
+    "title": "account locks after repeated failures",
+    "ok": true,
+    "detail": "{\"id\":\"cmw1y1huc00p3cpbk6hzrqrtc\",\"email\":\"qa-lock-1793786285199@example.test\",\"name\":\"Lock Me\",\"role\":\"VIEWER\",\"status\":\"LOCKED\",\"forcePasswordChange\":true,\"lockedUntil\":\"2026-11-04T10:13:15.787Z\",\"lastLoginAt\":null,\"createdAt\":\"2026-11-04T09:58:07.764Z\"}"
+  },
+  {
+    "id": "AUTH-07",
+    "title": "admin can unlock account",
+    "ok": true,
+    "detail": "{\"user\":{\"id\":\"cmw1y1huc00p3cpbk6hzrqrtc\",\"email\":\"qa-lock-1793786285199@example.test\",\"name\":\"Lock Me\",\"role\":\"VIEWER\",\"status\":\"ACTIVE\",\"forcePasswordChange\":true,\"lockedUntil\":null,\"lastLoginAt\":null,\"createdAt\":\"2026-11-04T09:58:07.764Z\"}}"
+  },
+  {
+    "id": "RBAC-POST/contacts-anon",
+    "title": "anon POST /api/contacts -> 401",
+    "ok": true,
+    "detail": "401 {\"error\":\"Not signed in\"}"
+  },
+  {
+    "id": "RBAC-POST/contacts-viewer",
+    "title": "viewer POST /api/contacts -> 403",
+    "ok": true,
+    "detail": "403 {\"error\":\"Insufficient permissions\"}"
+  },
+  {
+    "id": "RBAC-POST/contacts-manager",
+    "title": "manager POST /api/contacts -> 201",
+    "ok": true,
+    "detail": "201 {\"contact\":{\"id\":\"cmw1y1ol600pmcpbkdw90tplf\",\"email\":\"rbac-1793786285199@example.test\",\"identityKey\""
+  },
+  {
+    "id": "RBAC-POST/lists-anon",
+    "title": "anon POST /api/lists -> 401",
+    "ok": true,
+    "detail": "401 {\"error\":\"Not signed in\"}"
+  },
+  {
+    "id": "RBAC-POST/lists-viewer",
+    "title": "viewer POST /api/lists -> 403",
+    "ok": true,
+    "detail": "403 {\"error\":\"Insufficient permissions\"}"
+  },
+  {
+    "id": "RBAC-POST/lists-manager",
+    "title": "manager POST /api/lists -> 201",
+    "ok": true,
+    "detail": "201 {\"list\":{\"id\":\"cmw1y1or900ppcpbkbe65rxyx\",\"name\":\"rbac list 1793786285199\",\"description\":null,\"creat"
+  },
+  {
+    "id": "RBAC-POST/users-anon",
+    "title": "anon POST /api/users -> 401",
+    "ok": true,
+    "detail": "401 {\"error\":\"Not signed in\"}"
+  },
+  {
+    "id": "RBAC-POST/users-viewer",
+    "title": "viewer POST /api/users -> 403",
+    "ok": true,
+    "detail": "403 {\"error\":\"Insufficient permissions\"}"
+  },
+  {
+    "id": "RBAC-POST/users-manager",
+    "title": "manager POST /api/users -> 403",
+    "ok": true,
+    "detail": "403 {\"error\":\"Insufficient permissions\"}"
+  },
+  {
+    "id": "RBAC-PUT/settings-anon",
+    "title": "anon PUT /api/settings -> 401",
+    "ok": true,
+    "detail": "401 {\"error\":\"Not signed in\"}"
+  },
+  {
+    "id": "RBAC-PUT/settings-viewer",
+    "title": "viewer PUT /api/settings -> 403",
+    "ok": true,
+    "detail": "403 {\"error\":\"Insufficient permissions\"}"
+  },
+  {
+    "id": "RBAC-PUT/settings-manager",
+    "title": "manager PUT /api/settings -> 403",
+    "ok": true,
+    "detail": "403 {\"error\":\"Insufficient permissions\"}"
+  },
+  {
+    "id": "RBAC-POST/templates-anon",
+    "title": "anon POST /api/templates -> 401",
+    "ok": true,
+    "detail": "401 {\"error\":\"Not signed in\"}"
+  },
+  {
+    "id": "RBAC-POST/templates-viewer",
+    "title": "viewer POST /api/templates -> 403",
+    "ok": true,
+    "detail": "403 {\"error\":\"Insufficient permissions\"}"
+  },
+  {
+    "id": "RBAC-POST/templates-manager",
+    "title": "manager POST /api/templates -> 400",
+    "ok": true,
+    "detail": "400 {\"error\":\"Invalid input\",\"issues\":{\"subject\":[\"Invalid input: expected string, received undefined\"],"
+  },
+  {
+    "id": "RBAC-POST/campaigns-anon",
+    "title": "anon POST /api/campaigns -> 401",
+    "ok": true,
+    "detail": "401 {\"error\":\"Not signed in\"}"
+  },
+  {
+    "id": "RBAC-POST/campaigns-viewer",
+    "title": "viewer POST /api/campaigns -> 403",
+    "ok": true,
+    "detail": "403 {\"error\":\"Insufficient permissions\"}"
+  },
+  {
+    "id": "RBAC-POST/campaigns-manager",
+    "title": "manager POST /api/campaigns -> 400",
+    "ok": true,
+    "detail": "400 {\"error\":\"Invalid input\",\"issues\":{\"name\":[\"Invalid input: expected string, received undefined\"],\"te"
+  },
+  {
+    "id": "RBAC-POST/events-anon",
+    "title": "anon POST /api/events -> 401",
+    "ok": true,
+    "detail": "401 {\"error\":\"Not signed in\"}"
+  },
+  {
+    "id": "RBAC-POST/events-viewer",
+    "title": "viewer POST /api/events -> 403",
+    "ok": true,
+    "detail": "403 {\"error\":\"Insufficient permissions\"}"
+  },
+  {
+    "id": "RBAC-POST/events-manager",
+    "title": "manager POST /api/events -> 400",
+    "ok": true,
+    "detail": "400 {\"error\":\"Invalid input\",\"issues\":{\"name\":[\"Invalid input: expected string, received undefined\"],\"st"
+  },
+  {
+    "id": "RBAC-POST/sequences-anon",
+    "title": "anon POST /api/sequences -> 401",
+    "ok": true,
+    "detail": "401 {\"error\":\"Not signed in\"}"
+  },
+  {
+    "id": "RBAC-POST/sequences-viewer",
+    "title": "viewer POST /api/sequences -> 403",
+    "ok": true,
+    "detail": "403 {\"error\":\"Insufficient permissions\"}"
+  },
+  {
+    "id": "RBAC-POST/sequences-manager",
+    "title": "manager POST /api/sequences -> 400",
+    "ok": true,
+    "detail": "400 {\"error\":\"Invalid input\",\"issues\":{\"name\":[\"Invalid input: expected string, received undefined\"],\"ma"
+  },
+  {
+    "id": "RBAC-POST/suppressions-anon",
+    "title": "anon POST /api/suppressions -> 401",
+    "ok": true,
+    "detail": "401 {\"error\":\"Not signed in\"}"
+  },
+  {
+    "id": "RBAC-POST/suppressions-viewer",
+    "title": "viewer POST /api/suppressions -> 403",
+    "ok": true,
+    "detail": "403 {\"error\":\"Insufficient permissions\"}"
+  },
+  {
+    "id": "RBAC-POST/suppressions-manager",
+    "title": "manager POST /api/suppressions -> 400",
+    "ok": true,
+    "detail": "400 {\"error\":\"Invalid input\",\"issues\":{\"emails\":[\"Invalid input: expected string, received undefined\"]}}"
+  },
+  {
+    "id": "USR-01",
+    "title": "duplicate email rejected (409)",
+    "ok": true,
+    "detail": "409 {\"error\":\"An account with that email already exists.\"}"
+  },
+  {
+    "id": "USR-02",
+    "title": "invalid email rejected (400)",
+    "ok": true,
+    "detail": "400"
+  },
+  {
+    "id": "USR-03",
+    "title": "invalid role rejected (400)",
+    "ok": true,
+    "detail": "400"
+  },
+  {
+    "id": "USR-04",
+    "title": "blank name rejected (400)",
+    "ok": true,
+    "detail": "400"
+  },
+  {
+    "id": "USR-05",
+    "title": "admin cannot deactivate themselves",
+    "ok": true,
+    "detail": "403 {\"error\":\"You cannot deactivate your own account.\"}"
+  },
+  {
+    "id": "USR-06",
+    "title": "admin cannot demote themselves",
+    "ok": true,
+    "detail": "403 {\"error\":\"You cannot change the role of your own account.\"}"
+  },
+  {
+    "id": "USR-07",
+    "title": "admin cannot delete themselves",
+    "ok": true,
+    "detail": "403 {\"error\":\"You cannot delete your own account.\"}"
+  },
+  {
+    "id": "USR-08",
+    "title": "name with HTML accepted/stored literally",
+    "ok": true,
+    "detail": "201"
+  },
+  {
+    "id": "USR-09",
+    "title": "name over 100 chars rejected",
+    "ok": true,
+    "detail": "400"
+  },
+  {
+    "id": "USR-10",
+    "title": "deactivate user",
+    "ok": true,
+    "detail": "{\"user\":{\"id\":\"cmw1y1r5o00pvcpbkg8j7kflg\",\"email\":\"qa-xss-1793786285199@example.test\",\"name\":\"<script>alert(1)</script>\",\"role\":\"VIEWER\",\"status\":\"INACTIVE\",\"forcePasswordChange\":true,\"lockedUntil\":null,\"lastLoginAt\":null,\"createdAt\":\"2026-11-04T09:58:19.837Z\"}}"
+  },
+  {
+    "id": "USR-11",
+    "title": "deactivated user cannot log in",
+    "ok": true,
+    "detail": "401"
+  },
+  {
+    "id": "USR-12",
+    "title": "delete user",
+    "ok": true,
+    "detail": "200 {\"ok\":true}"
+  },
+  {
+    "id": "USR-13",
+    "title": "patch missing user -> 404",
+    "ok": true,
+    "detail": "404"
+  },
+  {
+    "id": "CON-01",
+    "title": "create contact",
+    "ok": true,
+    "detail": "{\"contact\":{\"id\":\"cmw1y1vta00q6cpbk3fhytg64\",\"email\":\"c1-1793786285199@example.test\",\"identityKey\":null,\"name\":\"Alice\",\"organisation\":\"Acme\",\"phone\":null,\"city\":\"Mumbai\",\"state\":\"MH\",\"type\":\"School\",\"website\":null,\"source\":null,\"customFields\":null,\"status\":\"ACTIVE\",\"importBatchId\":null,\"createdAt\":\""
+  },
+  {
+    "id": "CON-02",
+    "title": "duplicate email (case-different) rejected",
+    "ok": true,
+    "detail": "409 {\"error\":\"A contact with that email already exists.\"}"
+  },
+  {
+    "id": "CON-03",
+    "title": "empty contact rejected",
+    "ok": true,
+    "detail": "400"
+  },
+  {
+    "id": "CON-04",
+    "title": "invalid email rejected",
+    "ok": true,
+    "detail": "400"
+  },
+  {
+    "id": "CON-05",
+    "title": "contact without email accepted (name/org only)",
+    "ok": true,
+    "detail": "{\"contact\":{\"id\":\"cmw1y1wcd00qacpbk2jwge7hr\",\"email\":null,\"identityKey\":\"66c7012abd9704c06cc59509bbafee8f250feeae\",\"name\":\"No Email Co\",\"organisation\":\"NoMail1793786285199\",\"phone\":null,\"city\":null,\"state\":null,\"type\":null,\"website\":null,\"source\":null,\"customFields\":null,\"status\":\"ACTIVE\",\"importBat"
+  },
+  {
+    "id": "CON-06",
+    "title": "identical email-less contact handled (dedupe/identityKey)",
+    "ok": true,
+    "detail": "409 {\"error\":\"A contact with the same name, organisation, phone and website already exists.\"}"
+  },
+  {
+    "id": "CON-07",
+    "title": "update contact",
+    "ok": true,
+    "detail": "{\"contact\":{\"id\":\"cmw1y1vta00q6cpbk3fhytg64\",\"email\":\"c1-1793786285199@example.test\",\"identityKey\":null,\"name\":\"Alice B\",\"organisation\":null,\"phone\":null,\"city\":\"Pune\",\"state\":null,\"type\":null,\"website\":null,\"source\":null,\"customFields\":null,\"status\":\"ACTIVE\",\"importBatchId\":null,\"createdAt\":\"2026-1"
+  },
+  {
+    "id": "CON-08",
+    "title": "search by name",
+    "ok": true,
+    "detail": "{\"contacts\":[{\"id\":\"cmw1y1vta00q6cpbk3fhytg64\",\"email\":\"c1-1793786285199@example.test\",\"name\":\"Alice B\",\"organisation\":null,\"phone\":null,\"city\":\"Pune\",\"state\":null,\"type\":null,\"status\":\"ACTIVE\",\"_coun"
+  },
+  {
+    "id": "CON-09",
+    "title": "filter by state+city",
+    "ok": true,
+    "detail": "{\"contacts\":[{\"id\":\"cmw1y1vta00q6cpbk3fhytg64\",\"email\":\"c1-1793786285199@example.test\",\"name\":\"Alice B\",\"organisation\":null,\"phone\":null,\"city\":\"Pune\",\"state\":null,\"type\":null,\"status\":\"ACTIVE\",\"_coun"
+  },
+  {
+    "id": "CON-10",
+    "title": "bad page / over-long q does not 500",
+    "ok": true,
+    "detail": "200"
+  },
+  {
+    "id": "CON-11",
+    "title": "SQL-ish search string is harmless",
+    "ok": true,
+    "detail": "{\"contacts\":[],\"total\":0,\"page\":1,\"pageCount\":1}"
+  },
+  {
+    "id": "CON-12",
+    "title": "export returns CSV with header",
+    "ok": true,
+    "detail": "email,name,organisation,phone,city,state,type,website,source,status,suppressed,created_at,Grade\r\na1@example.test,Alice,,,Mumbai,MH,,,,ACTIVE,no,2026-1"
+  },
+  {
+    "id": "CON-13",
+    "title": "CSV export neutralises formula injection (=, +, -, @)",
+    "ok": true,
+    "detail": "inj-1793786285199@example.test,\"'=HYPERLINK(\"\"http://evil\"\",\"\"x\"\")\",,,,,,,,ACTIVE,no,2026-11-04T09:58:27.609Z,\r"
+  },
+  {
+    "id": "CON-14",
+    "title": "custom fields stored",
+    "ok": true,
+    "detail": "{\"contact\":{\"id\":\"cmw1y1x8a00qncpbkc5cv54yk\",\"email\":\"cf-1793786285199@example.test\",\"identityKey\":null,\"name\":null,\"organisation\":null,\"phone\":null,\"city\":null,\"state\":null,\"type\":null,\"website\":null"
+  },
+  {
+    "id": "CON-15",
+    "title": "name > 190 chars rejected",
+    "ok": true,
+    "detail": "400"
+  },
+  {
+    "id": "CON-16",
+    "title": "unicode/emoji name stored intact",
+    "ok": true,
+    "detail": "{\"contact\":{\"id\":\"cmw1y1xam00qqcpbklnd85ylw\",\"email\":\"uni-1793786285199@example.test\",\"identityKey\":null,\"name\":\"अलीशा 😀 Zoë\",\"organisation\":null,\"phone\":null,\"city\":null,\"state\":null,\"type\":null,\"we"
+  },
+  {
+    "id": "CON-17",
+    "title": "update missing contact -> 404",
+    "ok": true,
+    "detail": "404"
+  },
+  {
+    "id": "CON-18",
+    "title": "delete contact",
+    "ok": true,
+    "detail": "200 {\"ok\":true}"
+  },
+  {
+    "id": "LST-01",
+    "title": "create list",
+    "ok": true,
+    "detail": "{\"list\":{\"id\":\"cmw1y1xgb00qvcpbkx1pxwvwf\",\"name\":\"List 1793786285199\",\"description\":\"desc\",\"createdAt\":\"2026-11-04T09:58:27.995Z\",\"updatedAt\":\"2026-11-04T09:58:27.995Z\"}}"
+  },
+  {
+    "id": "LST-02",
+    "title": "duplicate list name handled (409 or allowed)",
+    "ok": true,
+    "detail": "409"
+  },
+  {
+    "id": "LST-03",
+    "title": "blank list name rejected",
+    "ok": true,
+    "detail": "400"
+  },
+  {
+    "id": "LST-04",
+    "title": "add member by id",
+    "ok": true,
+    "detail": "{\"added\":1}"
+  },
+  {
+    "id": "LST-05",
+    "title": "adding same member twice is idempotent",
+    "ok": true,
+    "detail": "{\"added\":0}"
+  },
+  {
+    "id": "LST-06",
+    "title": "add all matching filter",
+    "ok": true,
+    "detail": "{\"added\":1}"
+  },
+  {
+    "id": "LST-07",
+    "title": "adding nonexistent contact id does not 500",
+    "ok": true,
+    "detail": "200 {\"added\":0}"
+  },
+  {
+    "id": "LST-08",
+    "title": "duplicate list",
+    "ok": true,
+    "detail": "{\"list\":{\"id\":\"cmw1y1y6i00r7cpbkv773r2pr\",\"name\":\"List 1793786285199 (copy)\",\"description\":\"desc\",\"createdAt\":\"2026-11-04T09:58:28.939Z\",\"updatedAt\":\"2026-11-04T09:58:28.939Z\"},\"members\":2}"
+  },
+  {
+    "id": "LST-09",
+    "title": "remove member",
+    "ok": true,
+    "detail": "{\"removed\":1}"
+  },
+  {
+    "id": "LST-10",
+    "title": "rename list",
+    "ok": true,
+    "detail": "{\"list\":{\"id\":\"cmw1y1xgb00qvcpbkx1pxwvwf\",\"name\":\"Renamed 1793786285199\",\"description\":null,\"createdAt\":\"2026-11-04T09:58:27.995Z\",\"updatedAt\":\"2026-11-04T09:58:29.282Z\"}}"
+  },
+  {
+    "id": "LST-11",
+    "title": "viewer cannot delete list",
+    "ok": true,
+    "detail": "403"
+  },
+  {
+    "id": "SUP-01",
+    "title": "add suppression",
+    "ok": true,
+    "detail": "{\"added\":1,\"alreadySuppressed\":0,\"invalid\":[]}"
+  },
+  {
+    "id": "SUP-02",
+    "title": "duplicate suppression idempotent/409",
+    "ok": true,
+    "detail": "201"
+  },
+  {
+    "id": "SUP-03",
+    "title": "invalid email rejected",
+    "ok": true,
+    "detail": "400"
+  },
+  {
+    "id": "SUP-04",
+    "title": "invalid reason rejected",
+    "ok": true,
+    "detail": "400"
+  },
+  {
+    "id": "SUP-05",
+    "title": "list/search suppression",
+    "ok": true,
+    "detail": "{\"rows\":[{\"id\":\"cmw1y1yl600recpbkeo6zj4vc\",\"email\":\"sup-1793786285199@example.test\",\"reason\":\"MANUAL\",\"note\":null,\"createdById\":\"cmw1xetdu0000cpp5uan047gj\",\"createdAt\":\"2026-11-04T09:58:29.467Z\",\"crea"
+  },
+  {
+    "id": "SUP-06",
+    "title": "remove suppression",
+    "ok": true,
+    "detail": "200 {\"ok\":true}"
+  }
+]

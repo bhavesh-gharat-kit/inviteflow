@@ -1,0 +1,350 @@
+[
+  {
+    "id": "TPL-01",
+    "title": "create template",
+    "ok": true,
+    "detail": "201 {\"template\":{\"id\":\"cmw1y5xf900yucpbkp1txvcss\",\"name\":\"T 1793786494551\",\"subject\":\"Hello {{contact.name|friend}}\",\"htmlBody\":\"<p>Hi {{contact.name|there}} <a href=\\\"https://example.com/x\\\">link</a></p>"
+  },
+  {
+    "id": "TPL-02",
+    "title": "blank html body rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "TPL-03",
+    "title": "blank text body rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "TPL-04",
+    "title": "blank subject rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "TPL-05",
+    "title": "duplicate template name handled",
+    "ok": true,
+    "detail": "409 {\"error\":\"A template with that name already exists.\"}"
+  },
+  {
+    "id": "TPL-06",
+    "title": "preview renders merge tags with sample contact",
+    "ok": true,
+    "detail": "200 {\"subject\":\"Hello Ananya Sharma\",\"html\":\"<p>Hi Ananya Sharma <a href=\\\"https://example.com/x\\\">link</a></p><p><a href=\\\"https://example.invalid/u/PREVIEW\\\">unsub</a></p>\",\"text\":\"Hi Ananya Sharma\\nhtt"
+  },
+  {
+    "id": "TPL-07",
+    "title": "preview with unknown/unclosed tags does not 500 and reports problems",
+    "ok": true,
+    "detail": "200 {\"subject\":\"s\",\"html\":\"<p> \",\"text\":\"x\",\"warnings\":[{\"kind\":\"unknown_tag\",\"tag\":\"nonsense.tag\",\"message\":\"Unknown merge tag \\\"nonsense.tag\\\" rendered as empty\"},{\"kind\":\"malformed\",\"tag\":\"{{contact.na"
+  },
+  {
+    "id": "TPL-08",
+    "title": "preview of <script> body returned (rendered in sandboxed iframe in UI?) not 500",
+    "ok": true,
+    "detail": "200 {\"subject\":\"s\",\"html\":\"<script>alert(1)</script>\",\"text\":\"x\",\"warnings\":[]}"
+  },
+  {
+    "id": "TPL-09",
+    "title": "update template with correct version",
+    "ok": true,
+    "detail": "200 {\"template\":{\"id\":\"cmw1y5xf900yucpbkp1txvcss\",\"name\":\"T2 1793786494551\",\"subject\":\"Hello {{contact.name|friend}}\",\"htmlBody\":\"<p>Hi {{contact.name|there}} <a href=\\\"https://example.com/x\\\">link</a></p"
+  },
+  {
+    "id": "TPL-10",
+    "title": "stale version rejected (optimistic lock, 409)",
+    "ok": true,
+    "detail": "409 {\"error\":\"This template was changed by someone else since you opened it. Reload to see their version — your edits here have not been saved.\"}"
+  },
+  {
+    "id": "TPL-11",
+    "title": "duplicate template",
+    "ok": true,
+    "detail": "201 {\"template\":{\"id\":\"cmw1y5y1200z2cpbkcm18gd1a\",\"name\":\"T2 1793786494551 (copy)\",\"subject\":\"Hello {{contact.name|friend}}\",\"htmlBody\":\"<p>Hi {{contact.name|there}} <a href=\\\"https://example.com/x\\\">link"
+  },
+  {
+    "id": "TPL-12",
+    "title": "viewer can list templates",
+    "ok": true,
+    "detail": "200 {\"templates\":[{\"id\":\"cmw1y5y1200z2cpbkcm18gd1a\",\"name\":\"T2 1793786494551 (copy)\",\"subject\":\"Hello {{contact.name|friend}}\",\"variables\":[\"contact.name\",\"unsubscribe_url\"],\"isBilingual\":false,\"version\":"
+  },
+  {
+    "id": "TPL-13",
+    "title": "template w/o unsubscribe link — accepted (is there a warning?)",
+    "ok": true,
+    "detail": "201 {\"template\":{\"id\":\"cmw1y5y5e00z6cpbk6xqzz3b2\",\"name\":\"NoUnsub 1793786494551\",\"subject\":\"Hello {{contact.name|friend}}\",\"htmlBody\":\"<p>hi</p>\",\"textBody\":\"hi\",\"variables\":[\"contact.name\"],\"isBilingual\""
+  },
+  {
+    "id": "TPL-14",
+    "title": "test-send ignores a client-supplied recipient (always to self) - NOTE: sends a real mail",
+    "ok": true,
+    "detail": "0 skipped: would send a real email"
+  },
+  {
+    "id": "IMP-01",
+    "title": "upload CSV",
+    "ok": true,
+    "detail": "201 {\"id\":\"cmw1y5y8s00zacpbkuy4n6q16\",\"headers\":[\"Email\",\"Name\",\"Organisation\",\"City\",\"State\",\"Phone\",\"Extra Col\"],\"sampleRows\":[[\"i1-1793786494551@example.test\",\"Imp One\",\"Acme\",\"Mumbai\",\"MH\",\"111\",\"x1\"]"
+  },
+  {
+    "id": "IMP-02",
+    "title": "non CSV/XLSX file rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "IMP-03",
+    "title": "no file rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "IMP-04",
+    "title": "empty CSV rejected, no 500",
+    "ok": true,
+    "detail": "400 {\"error\":\"That file is empty.\"}"
+  },
+  {
+    "id": "IMP-05",
+    "title": "header-only CSV rejected or zero rows, no 500",
+    "ok": true,
+    "detail": "201 {\"id\":\"cmw1y5ygh00zecpbkg9uli8mo\",\"headers\":[\"Email\"],\"sampleRows\":[],\"mapping\":{\"Email\":\"email\"},\"mappingRemembered\":false}"
+  },
+  {
+    "id": "IMP-06",
+    "title": "viewer cannot upload",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "IMP-07",
+    "title": "preview",
+    "ok": true,
+    "detail": "200 {\"report\":{\"totalRows\":8,\"counts\":{\"new\":4,\"duplicate_in_file\":1,\"existing\":1,\"invalid\":2,\"suppressed\":0},\"newWithoutEmail\":1,\"sample\":[{\"rowNumber\":1,\"kind\":\"new\",\"stored\":{\"customFields\":{\"Extra Col"
+  },
+  {
+    "id": "IMP-08",
+    "title": "preview classifies dup-in-file, invalid and existing rows",
+    "ok": true,
+    "detail": "{\"new\":4,\"duplicate_in_file\":1,\"existing\":1,\"invalid\":2,\"suppressed\":0}"
+  },
+  {
+    "id": "IMP-09",
+    "title": "mapping without any email column is flagged/handled",
+    "ok": true,
+    "detail": "200 {\"report\":{\"totalRows\":8,\"counts\":{\"new\":8,\"duplicate_in_file\":0,\"existing\":0,\"invalid\":0,\"suppressed\":0},\"newWithoutEmail\":8,\"sample\":[{\"rowNumber\":1,\"kind\":\"new\",\"stored\":{\"customFields\":{\"Extra Col"
+  },
+  {
+    "id": "IMP-10",
+    "title": "commit import with new list",
+    "ok": true,
+    "detail": "200 {\"report\":{\"totalRows\":8,\"counts\":{\"new\":4,\"duplicate_in_file\":1,\"existing\":1,\"invalid\":2,\"suppressed\":0},\"newWithoutEmail\":1,\"sample\":[{\"rowNumber\":1,\"kind\":\"new\",\"stored\":{\"customFields\":{\"Extra Col"
+  },
+  {
+    "id": "IMP-11",
+    "title": "second commit of same batch refused (no double import)",
+    "ok": true,
+    "detail": "409 {\"error\":\"This import has already been run.\"}"
+  },
+  {
+    "id": "IMP-12",
+    "title": "imported contact exists",
+    "ok": true,
+    "detail": "200 {\"contacts\":[{\"id\":\"abd0bdde-777a-45fe-9e3f-5fd1e0a65d64\",\"email\":\"i1-1793786494551@example.test\",\"name\":\"Imp One\",\"organisation\":\"Acme\",\"phone\":\"111\",\"city\":\"Mumbai\",\"state\":\"MH\",\"type\":null,\"status\""
+  },
+  {
+    "id": "IMP-13",
+    "title": "undo import",
+    "ok": true,
+    "detail": "200 {\"contactsDeleted\":4,\"membershipsRemoved\":5,\"listDeleted\":true}"
+  },
+  {
+    "id": "IMP-14",
+    "title": "undo removes imported contacts",
+    "ok": true,
+    "detail": "200 {\"contacts\":[],\"total\":0,\"page\":1,\"pageCount\":1}"
+  },
+  {
+    "id": "EVT-01",
+    "title": "create event",
+    "ok": true,
+    "detail": "201 {\"event\":{\"id\":\"cmw1y5zsc00zncpbk6tpwid32\",\"name\":\"QA Hack 1793786494551\",\"type\":\"HACKATHON\",\"description\":\"desc\",\"startsAt\":\"2026-11-11T10:01:37.544Z\",\"endsAt\":\"2026-11-12T10:01:37.545Z\",\"venue\":\"Hal"
+  },
+  {
+    "id": "EVT-02",
+    "title": "end before start rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "EVT-03",
+    "title": "deadline after start rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "EVT-04",
+    "title": "capacity 0 rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "EVT-05",
+    "title": "capacity -1 rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "EVT-06",
+    "title": "missing start rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "EVT-07",
+    "title": "past start date allowed? (record behaviour)",
+    "ok": true,
+    "detail": "201"
+  },
+  {
+    "id": "EVT-08",
+    "title": "create event with custom form",
+    "ok": true,
+    "detail": "201 {\"event\":{\"id\":\"cmw1y609n00zvcpbkivi6gtoi\",\"name\":\"QA Form 1793786494551\",\"type\":\"HACKATHON\",\"description\":\"desc\",\"startsAt\":\"2026-11-11T10:01:37.544Z\",\"endsAt\":\"2026-11-12T10:01:37.545Z\",\"venue\":\"Hal"
+  },
+  {
+    "id": "EVT-09",
+    "title": "bad form field key rejected",
+    "ok": true,
+    "detail": "400 {\"error\":\"Invalid input\",\"issues\":{\"formSchema\":[\"Keys start with a lowercase letter: letters, digits and _ only\"]}}"
+  },
+  {
+    "id": "EVT-10",
+    "title": "update event",
+    "ok": true,
+    "detail": "200 {\"event\":{\"id\":\"cmw1y5zsc00zncpbk6tpwid32\",\"name\":\"QA Hack 1793786494551\",\"type\":\"HACKATHON\",\"description\":\"desc\",\"startsAt\":\"2026-11-11T10:01:37.544Z\",\"endsAt\":\"2026-11-12T10:01:37.545Z\",\"venue\":\"Hal"
+  },
+  {
+    "id": "EVT-11",
+    "title": "viewer can read events",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "CMP-01",
+    "title": "create campaign (draft)",
+    "ok": true,
+    "detail": "201 {\"campaign\":{\"id\":\"cmw1y616a010ccpbk1yb0wbr8\",\"name\":\"QA Camp 1793786494551\",\"templateId\":\"cmw1y5xf900yucpbkp1txvcss\",\"eventId\":\"cmw1y5zsc00zncpbk6tpwid32\",\"status\":\"DRAFT\",\"isFollowUp\":false,\"fromNam"
+  },
+  {
+    "id": "CMP-02",
+    "title": "no list rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "CMP-03",
+    "title": "schedule w/o date rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "CMP-04",
+    "title": "schedule in the past rejected",
+    "ok": false,
+    "detail": "201 {\"campaign\":{\"id\":\"cmw1y61di010gcpbk549zy0ih\",\"name\":\"Past 1793786494551\",\"templateId\":\"cmw1y5xf900yucpbkp1txvcss\",\"eventId\":\"cmw1y5zsc00zncpbk6tpwid32\",\"status\":\"DRAFT\",\"isFollowUp\":false,\"fromName\":"
+  },
+  {
+    "id": "CMP-05",
+    "title": "nonexistent template rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "CMP-06",
+    "title": "invalid replyTo rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "CMP-07",
+    "title": "viewer cannot launch",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "CMP-08",
+    "title": "launch with wrong confirm count refused",
+    "ok": true,
+    "detail": "409 {\"error\":\"The recipient count has changed since the preview: it is now 2, not 999. Re-check the preview before sending.\"}"
+  },
+  {
+    "id": "CMP-09",
+    "title": "edit draft campaign",
+    "ok": true,
+    "detail": "200 {\"campaign\":{\"id\":\"cmw1y616a010ccpbk1yb0wbr8\",\"name\":\"QA Camp Edited 1793786494551\",\"templateId\":\"cmw1y5xf900yucpbkp1txvcss\",\"eventId\":\"cmw1y5zsc00zncpbk6tpwid32\",\"status\":\"DRAFT\",\"isFollowUp\":false,\""
+  },
+  {
+    "id": "SEQ-01",
+    "title": "create sequence",
+    "ok": true,
+    "detail": "201 {\"sequence\":{\"id\":\"cmw1y627n010mcpbk3rrf248h\",\"name\":\"Seq 1793786494551\",\"description\":null,\"campaignId\":null,\"eventId\":null,\"isActive\":false,\"maxFollowUps\":2,\"createdById\":\"cmw1xetdu0000cpp5uan047gj\""
+  },
+  {
+    "id": "SEQ-02",
+    "title": "6 steps rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "SEQ-03",
+    "title": "zero steps rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "SEQ-04",
+    "title": "maxFollowUps 6 rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "SEQ-05",
+    "title": "offset 91 days rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "SEQ-06",
+    "title": "negative offset rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "SEQ-07",
+    "title": "fractional offset rejected",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "id": "SEQ-08",
+    "title": "NO_RSVP without an event handled",
+    "ok": true,
+    "detail": "400 {\"error\":\"A \\\"hasn't responded\\\" step needs an event — pick one, or a campaign that carries one.\"}"
+  },
+  {
+    "id": "SEQ-09",
+    "title": "steps not in ascending day order handled",
+    "ok": true,
+    "detail": "201 {\"sequence\":{\"id\":\"cmw1y62pf010tcpbk36b0lhey\",\"name\":\"Order 1793786494551\",\"description\":null,\"campaignId\":null,\"eventId\":null,\"isActive\":false,\"maxFollowUps\":2,\"createdById\":\"cmw1xetdu0000cpp5uan047g"
+  },
+  {
+    "id": "SEQ-10",
+    "title": "unknown template in step rejected",
+    "ok": true,
+    "detail": ""
+  }
+]

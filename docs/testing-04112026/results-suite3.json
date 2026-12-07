@@ -1,0 +1,38 @@
+[
+  {
+    "id": "CMP-10",
+    "title": "launch in test mode with right confirm count",
+    "ok": true,
+    "detail": "200 {\"status\":\"SENDING\",\"enqueued\":2,\"isTestMode\":true,\"scheduledAt\":null}"
+  },
+  {
+    "id": "CMP-11",
+    "title": "second launch refused",
+    "ok": true,
+    "detail": "409 {\"error\":\"This campaign is sending — only a draft can be launched.\"}"
+  },
+  {
+    "id": "CMP-12",
+    "title": "cannot edit a launched campaign",
+    "ok": true,
+    "detail": "409 {\"error\":\"A sending campaign cannot be edited — its messages are already queued. Duplicate it instead.\"}"
+  },
+  {
+    "id": "CMP-13",
+    "title": "cannot delete a launched campaign",
+    "ok": true,
+    "detail": "409 {\"error\":\"This campaign is sending. Pause or cancel it first.\"}"
+  },
+  {
+    "id": "CMP-14",
+    "title": "cron dispatch with secret runs",
+    "ok": true,
+    "detail": "200 {\"ok\":true,\"runner\":\"cron\",\"budgetMs\":50000,\"runnerId\":\"kali:354224:cf35a9cb\",\"stop\":\"chunk-complete\",\"reclaimed\":0,\"claimed\":2,\"sent\":2,\"failed\":0,\"skipped\":0,\"retried\":0,\"released\":0,\"sentThisHour\":7,\"sentToday\":7,\"campaignsCompleted\":[\"cmw1y616a01"
+  },
+  {
+    "id": "CMP-15",
+    "title": "progress endpoint readable by viewer",
+    "ok": true,
+    "detail": ""
+  }
+]

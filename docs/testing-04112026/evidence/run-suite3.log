@@ -1,0 +1,12 @@
+PASS  CMP-10  launch in test mode with right confirm count
+PASS  CMP-11  second launch refused
+PASS  CMP-12  cannot edit a launched campaign
+PASS  CMP-13  cannot delete a launched campaign
+PASS  CMP-14  cron dispatch with secret runs
+   progress: 200 {"id":"cmw1y616a010ccpbk1yb0wbr8","status":"COMPLETED","isTestMode":true,"totalRecipients":2,"throttleOverrides":null,"startedAt":"2026-11-04T10:01:43.287Z","completedAt":"2026-11-04T10:02:05.812Z","scheduledAt":null,"pausedAt":null,"counts":{"PENDIN
+PASS  CMP-15  progress endpoint readable by viewer
+   dispatch again
+    200 {"ok":true,"runner":"cron","budgetMs":50000,"runnerId":"kali:354224:b70d5f86","stop":"no-active-campaigns","reclaimed":0,"claimed":0,"sent":0,"failed":0,"skipped":0,"retried":0,"released":0,"sentThisHour":0,"sentToday":0,"campaignsCompleted":[],"retr
+   pause after send: 409 {"error":"Only a sending or scheduled campaign can be paused."}
+
+6/6 passed

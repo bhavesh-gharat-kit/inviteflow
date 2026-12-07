@@ -1,0 +1,84 @@
+PASS  AUTH-01  wrong password rejected (401)
+PASS  AUTH-02  unknown email gives same status as wrong password
+PASS  AUTH-03  email is case-insensitive at login
+PASS  AUTH-04  email with surrounding spaces still logs in
+PASS  AUTH-05  session endpoint returns user + role, no password hash
+PASS  AUTH-06  account locks after repeated failures
+PASS  AUTH-07  admin can unlock account
+PASS  RBAC-POST/contacts-anon  anon POST /api/contacts -> 401
+PASS  RBAC-POST/contacts-viewer  viewer POST /api/contacts -> 403
+PASS  RBAC-POST/contacts-manager  manager POST /api/contacts -> 201
+PASS  RBAC-POST/lists-anon  anon POST /api/lists -> 401
+PASS  RBAC-POST/lists-viewer  viewer POST /api/lists -> 403
+PASS  RBAC-POST/lists-manager  manager POST /api/lists -> 201
+PASS  RBAC-POST/users-anon  anon POST /api/users -> 401
+PASS  RBAC-POST/users-viewer  viewer POST /api/users -> 403
+PASS  RBAC-POST/users-manager  manager POST /api/users -> 403
+PASS  RBAC-PUT/settings-anon  anon PUT /api/settings -> 401
+PASS  RBAC-PUT/settings-viewer  viewer PUT /api/settings -> 403
+PASS  RBAC-PUT/settings-manager  manager PUT /api/settings -> 403
+PASS  RBAC-POST/templates-anon  anon POST /api/templates -> 401
+PASS  RBAC-POST/templates-viewer  viewer POST /api/templates -> 403
+PASS  RBAC-POST/templates-manager  manager POST /api/templates -> 400
+PASS  RBAC-POST/campaigns-anon  anon POST /api/campaigns -> 401
+PASS  RBAC-POST/campaigns-viewer  viewer POST /api/campaigns -> 403
+PASS  RBAC-POST/campaigns-manager  manager POST /api/campaigns -> 400
+PASS  RBAC-POST/events-anon  anon POST /api/events -> 401
+PASS  RBAC-POST/events-viewer  viewer POST /api/events -> 403
+PASS  RBAC-POST/events-manager  manager POST /api/events -> 400
+PASS  RBAC-POST/sequences-anon  anon POST /api/sequences -> 401
+PASS  RBAC-POST/sequences-viewer  viewer POST /api/sequences -> 403
+PASS  RBAC-POST/sequences-manager  manager POST /api/sequences -> 400
+PASS  RBAC-POST/suppressions-anon  anon POST /api/suppressions -> 401
+PASS  RBAC-POST/suppressions-viewer  viewer POST /api/suppressions -> 403
+PASS  RBAC-POST/suppressions-manager  manager POST /api/suppressions -> 400
+PASS  USR-01  duplicate email rejected (409)
+PASS  USR-02  invalid email rejected (400)
+PASS  USR-03  invalid role rejected (400)
+PASS  USR-04  blank name rejected (400)
+PASS  USR-05  admin cannot deactivate themselves
+PASS  USR-06  admin cannot demote themselves
+PASS  USR-07  admin cannot delete themselves
+PASS  USR-08  name with HTML accepted/stored literally
+PASS  USR-09  name over 100 chars rejected
+PASS  USR-10  deactivate user
+PASS  USR-11  deactivated user cannot log in
+PASS  USR-12  delete user
+PASS  USR-13  patch missing user -> 404
+PASS  CON-01  create contact
+PASS  CON-02  duplicate email (case-different) rejected
+PASS  CON-03  empty contact rejected
+PASS  CON-04  invalid email rejected
+PASS  CON-05  contact without email accepted (name/org only)
+PASS  CON-06  identical email-less contact handled (dedupe/identityKey)
+PASS  CON-07  update contact
+PASS  CON-08  search by name
+PASS  CON-09  filter by state+city
+PASS  CON-10  bad page / over-long q does not 500
+PASS  CON-11  SQL-ish search string is harmless
+PASS  CON-12  export returns CSV with header
+PASS  CON-13  CSV export neutralises formula injection (=, +, -, @)
+PASS  CON-14  custom fields stored
+PASS  CON-15  name > 190 chars rejected
+PASS  CON-16  unicode/emoji name stored intact
+PASS  CON-17  update missing contact -> 404
+PASS  CON-18  delete contact
+PASS  LST-01  create list
+PASS  LST-02  duplicate list name handled (409 or allowed)
+PASS  LST-03  blank list name rejected
+PASS  LST-04  add member by id
+PASS  LST-05  adding same member twice is idempotent
+PASS  LST-06  add all matching filter
+PASS  LST-07  adding nonexistent contact id does not 500
+PASS  LST-08  duplicate list
+PASS  LST-09  remove member
+PASS  LST-10  rename list
+PASS  LST-11  viewer cannot delete list
+PASS  SUP-01  add suppression
+PASS  SUP-02  duplicate suppression idempotent/409
+PASS  SUP-03  invalid email rejected
+PASS  SUP-04  invalid reason rejected
+PASS  SUP-05  list/search suppression
+PASS  SUP-06  remove suppression
+
+82/82 passed

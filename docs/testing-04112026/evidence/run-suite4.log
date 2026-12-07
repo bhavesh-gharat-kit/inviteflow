@@ -1,0 +1,34 @@
+PASS  TRK-01  open pixel returns image/gif 200
+PASS  TRK-02  open pixel is no-cache
+PASS  TRK-03  open recorded (open_count>=1)
+PASS  TRK-04  bogus open token returns 404, not 500
+PASS  TRK-05  click redirects 302 to the original URL
+PASS  TRK-06  click recorded
+PASS  TRK-07  unknown link slug does not redirect off-site / 500
+PASS  TRK-08  click with bad message token: no open redirect
+PASS  UNS-01  unsubscribe page loads, does not unsubscribe on GET alone
+PASS  UNS-02  one-click POST unsubscribes (RFC 8058)
+PASS  UNS-03  address is suppressed
+PASS  UNS-04  second unsubscribe is idempotent
+PASS  UNS-05  resubscribe works
+PASS  UNS-06  resubscribe lifts suppression
+PASS  UNS-07  bad unsubscribe token -> 404 not 500
+PASS  RSVP-01  RSVP page loads
+PASS  RSVP-02  RSVP page sends a CSP and no-store
+PASS  RSVP-03  bad token -> 404
+PASS  RSVP-04  GET marks invitation VIEWED
+PASS  RSVP-05  accept without required fields rejected, not saved
+   post status 303 invitation ACCEPTED
+   capacity now 1
+   A 303 ACCEPTED  B 303 WAITLISTED
+PASS  RSVP-06  capacity 1: first accepted, second waitlisted
+PASS  RSVP-07  unknown answer key "evil" not stored
+   stored answers: {"teamName":"Team A","participantCount":3}
+PASS  RSVP-08  HTML in answer is escaped when re-rendered
+   A decline: 303 DECLINED
+PASS  RSVP-09  viewer can export responses (xlsx)
+   promote: 200 {"ok":true} ACCEPTED
+PASS  RSVP-10  viewer cannot promote
+PASS  RSVP-11  per-token POST limit (10 per 10 min fixed window; 25 tries span at most 2 windows) returns 429
+
+26/26 passed

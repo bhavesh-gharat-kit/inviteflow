@@ -1,0 +1,60 @@
+PASS  SET-01  settings GET never returns secret values
+PASS  SET-02  unknown setting key rejected (strict)
+PASS  SET-03  int setting rejects text
+PASS  SET-04  int setting rejects negative
+PASS  SET-05  bool setting rejects garbage
+PASS  SET-06  batch size 0 is accepted? (could stall sending) - record
+PASS  SET-07  SMTP port 99999999 (out of range) accepted? - record
+PASS  SET-08  appBaseUrl "not a url" accepted? (breaks every email link) - record
+PASS  SET-09  quiet hours "banana" accepted? - record
+PASS  SET-10  from email "not-an-email" accepted? - record
+   settings now: appBaseUrl	
+mailFromEmail	
+sendBatchSize	
+sendQuietHours	
+smtpPort
+PASS  SET-11  manager gets 403 on test-email
+PASS  AUD-01  audit log lists entries
+PASS  AUD-02  audit filters work
+PASS  AUD-03  bad date filter does not 500
+PASS  AUD-04  audit records settings change
+   audit actions: campaign.cancel, campaign.complete, campaign.create, campaign.launch, campaign.pause, campaign.resume, campaign.update, contact.create, contact.delete, contact.update, contacts.export, event.create, event.update, import.commit, import.discard, import.undo, import.upload, invitation.promote, list.create, list.delete, list.duplicate, list.members.add, list.members.remove, list.update, reports.export, rsvp.submit, sequence.create, sequence.enrol, sequence.pause, settings.test_email, settings.update, suppression.add, suppression.remove, suppression.resubscribe, suppression.unsubscribe, template.create, template.delete, template.test_send, template.update, user.create, user.credentials.failed, user.credentials.sent, user.deactivate, user.delete, user.login, user.login.blocked, user.login.failed, user.password.change, user.password.reset, user.unlock, user.update
+PASS  AUD-05  audit has no password/secret in meta
+PASS  RPT-campaigns  report export campaigns
+PASS  RPT-daily  report export daily
+PASS  RPT-bounces  report export bounces
+PASS  RPT-events  report export events
+PASS  RPT-sendtimes  report export sendtimes
+PASS  RPT-bad  report export bad section does not 500
+PASS  RPT-days  days=-1 / days=abc do not 500
+PASS  PW-01  new account has forcePasswordChange=true in session
+PASS  PW-02  forced-change user redirected away from /dashboard
+PASS  PW-03  forced-change user can still call data APIs (gate is page-level only) - record
+PASS  PW-04  wrong current password rejected
+PASS  PW-05  weak new password (short) rejected
+PASS  PW-06  new password without digit rejected
+PASS  PW-07  mismatched confirm rejected
+PASS  PW-08  same as current rejected
+PASS  PW-09  valid change succeeds
+PASS  PW-10  old password no longer works
+PASS  PW-11  existing session after change picks up flag after update()
+PASS  PW-12  anonymous change-password -> 401
+PASS  SEQ-11  enrol list into sequence
+PASS  SEQ-12  pause sequence
+PASS  SEQ-13  viewer cannot enrol
+PASS  SEQ-14  cron sequences with secret
+PASS  BNC-01  cron bounces with secret (IMAP poll)
+   bounce: 200 {"ok":true,"runner":"cron","budgetMs":45000,"stop":"nothing-new","mailbox":"info@batchly.kumarinfotech.com@mail.kumarinfotech.com/INBOX","examined":0,"reports":0,"recorded":0,"duplicates":0,"hard":0,"soft":0,"autoReplies
+PASS  CMP-16  launch scheduled campaign -> SCHEDULED
+PASS  CMP-17  pause scheduled
+PASS  CMP-18  resume
+PASS  CMP-19  cancel
+PASS  CMP-20  bad action rejected
+PASS  ATT-01  attach small PDF
+PASS  ATT-02  .exe attachment rejected
+PASS  ATT-03  oversize attachment (16MB > 15MB cap) rejected
+FAIL  ATT-04  double extension .pdf.exe rejected  -> 201 {"attachment":{"id":"cmw1y5j4800ymcpbkmgasaz75","name":"invoice.pdf.exe","size":2,"mimeType":"application/pdf"}}
+PASS  BAN-01  SVG banner (script vector) rejected
+PASS  BAN-02  fake PNG (bad magic bytes) rejected
+
+50/51 passed

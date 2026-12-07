@@ -7,6 +7,8 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Loader2, AlertCircle } from 'lucide-react'
+import { PasswordInput } from '@/components/ui/PasswordInput'
+import { safeCallbackPath } from '@/lib/callback-url'
 
 const schema = z.object({
   email: z.string().min(1, 'Email is required').email('Enter a valid email'),
@@ -35,6 +37,7 @@ export function LoginForm() {
   const {
     register,
     handleSubmit,
+    resetField,
     formState: { errors, isSubmitting },
   } = useForm<FormValues>({ resolver: zodResolver(schema) })
 
@@ -52,10 +55,14 @@ export function LoginForm() {
       return
     }
 
+    // Next keeps recently visited routes mounted (hidden) for instant Back, so
+    // without this the typed password would sit in this page's DOM for as long
+    // as the tab stays open.
+    resetField('password')
+
     // The middleware re-routes to /change-password when the account still owes
     // a password change, so pushing the intended destination is always safe.
-    const callbackUrl = searchParams.get('callbackUrl')
-    router.push(callbackUrl && callbackUrl.startsWith('/') ? callbackUrl : '/dashboard')
+    router.push(safeCallbackPath(searchParams.get('callbackUrl'), window.location.origin))
     router.refresh()
   }
 
@@ -88,9 +95,8 @@ export function LoginForm() {
         <label htmlFor="password" className="field-label">
           Password
         </label>
-        <input
+        <PasswordInput
           id="password"
-          type="password"
           autoComplete="current-password"
           className="field-input"
           {...register('password')}

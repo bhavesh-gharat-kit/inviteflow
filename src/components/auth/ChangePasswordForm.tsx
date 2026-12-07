@@ -6,6 +6,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import toast from 'react-hot-toast'
 import { Loader2 } from 'lucide-react'
+import { PasswordInput } from '@/components/ui/PasswordInput'
 import Link from 'next/link'
 import { changePasswordSchema, type ChangePasswordInput, PASSWORD_MIN_LENGTH } from '@/lib/validation/auth'
 
@@ -17,6 +18,7 @@ export function ChangePasswordForm({ forced }: { forced: boolean }) {
     register,
     handleSubmit,
     setError,
+    reset,
     formState: { errors, isSubmitting },
   } = useForm<ChangePasswordInput>({ resolver: zodResolver(changePasswordSchema) })
 
@@ -36,6 +38,8 @@ export function ChangePasswordForm({ forced }: { forced: boolean }) {
     // Refresh the JWT so forcePasswordChange clears and the middleware stops
     // pinning this account to /change-password.
     await update()
+    // Same reason as the login form: don't leave passwords in a hidden route.
+    reset()
     toast.success('Password updated')
     router.push('/dashboard')
     router.refresh()
@@ -47,9 +51,8 @@ export function ChangePasswordForm({ forced }: { forced: boolean }) {
         <label htmlFor="currentPassword" className="field-label">
           {forced ? 'Temporary password' : 'Current password'}
         </label>
-        <input
+        <PasswordInput
           id="currentPassword"
-          type="password"
           autoComplete="current-password"
           autoFocus
           className="field-input"
@@ -62,9 +65,8 @@ export function ChangePasswordForm({ forced }: { forced: boolean }) {
         <label htmlFor="newPassword" className="field-label">
           New password
         </label>
-        <input
+        <PasswordInput
           id="newPassword"
-          type="password"
           autoComplete="new-password"
           className="field-input"
           {...register('newPassword')}
@@ -82,9 +84,8 @@ export function ChangePasswordForm({ forced }: { forced: boolean }) {
         <label htmlFor="confirmPassword" className="field-label">
           Confirm new password
         </label>
-        <input
+        <PasswordInput
           id="confirmPassword"
-          type="password"
           autoComplete="new-password"
           className="field-input"
           {...register('confirmPassword')}

@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { UserRole } from '@prisma/client'
 import { getSessionUser, ROLE_LABELS } from '@/lib/rbac'
-import { Sidebar } from '@/components/layouts/Sidebar'
+import { MobileNav, Sidebar } from '@/components/layouts/Sidebar'
 import { UserMenu } from '@/components/layouts/UserMenu'
 
 // Everything on this route is derived from the signed-in session, so there is
@@ -24,14 +24,17 @@ export default async function DashboardLayout({ children }: { children: React.Re
     <div className="flex min-h-screen">
       <Sidebar role={user.role} />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 items-center justify-end border-b border-slate-200 bg-white px-4">
+        {/* Sticky, so the user menu (and the mobile menu button) stay reachable while scrolling. */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur">
+          <MobileNav role={user.role} />
+          <span className="hidden lg:block" />
           <UserMenu
             name={user.name}
             email={user.email}
             roleLabel={ROLE_LABELS[user.role as UserRole] ?? user.role}
           />
         </header>
-        <main className="min-w-0 flex-1 p-6">{children}</main>
+        <main className="min-w-0 flex-1 p-4 sm:p-6">{children}</main>
       </div>
     </div>
   )

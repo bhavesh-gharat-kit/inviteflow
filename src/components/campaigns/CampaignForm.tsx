@@ -4,6 +4,7 @@ import { useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useForm, useWatch } from 'react-hook-form'
+import { useUnsavedChangesGuard } from '@/lib/hooks/useUnsavedChangesGuard'
 import { zodResolver } from '@hookform/resolvers/zod'
 import toast from 'react-hot-toast'
 import { Loader2, Paperclip, Upload, X } from 'lucide-react'
@@ -80,7 +81,7 @@ export function CampaignForm({ templates, lists, events, smtpDefaults, campaign 
     handleSubmit,
     control,
     setError,
-    formState: { errors, isSubmitting },
+    formState: { errors, isSubmitting, isDirty },
   } = useForm<CampaignFormValues, unknown, CampaignInput>({
     resolver: zodResolver(campaignInputSchema),
     defaultValues: {
@@ -129,6 +130,10 @@ export function CampaignForm({ templates, lists, events, smtpDefaults, campaign 
     await api(`/api/campaigns/attachments/${id}`, 'DELETE', undefined, { quiet: true }).catch(() => {})
   }
 
+  // Set just before leaving for the preview, so a failed save keeps the guard.
+  const [leaving, setLeaving] = useState(false)
+  useUnsavedChangesGuard(isDirty && !leaving)
+
   async function onSubmit(values: CampaignInput) {
     const payload = { ...values, attachmentIds: attachments.map((a) => a.id) }
     let created: { campaign: { id: string } }
@@ -145,6 +150,7 @@ export function CampaignForm({ templates, lists, events, smtpDefaults, campaign 
       else toast.error(message)
       return
     }
+    setLeaving(true)
     toast.success(campaign ? 'Campaign saved' : 'Draft created — review the preview before sending')
     // Straight to the preview: a campaign that has not been previewed cannot be sent.
     router.push(`/campaigns/${campaign?.id ?? created.campaign.id}/preview`)

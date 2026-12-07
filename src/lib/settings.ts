@@ -39,6 +39,9 @@ export interface SettingSpec {
   group: SettingGroup
   label: string
   help?: string
+  /** int only: inclusive bounds, enforced by the settings schema on client and server */
+  min?: number
+  max?: number
 }
 
 // ---------------------------------------------------------------------------
@@ -58,7 +61,7 @@ export const SETTING_SPECS = {
 
   // ─── SMTP ──────────────────────────────────────────────────────────────────
   smtpHost: { type: 'string', env: 'SMTP_HOST', default: '', group: 'smtp', label: 'SMTP host' },
-  smtpPort: { type: 'int', env: 'SMTP_PORT', default: '587', group: 'smtp', label: 'SMTP port' },
+  smtpPort: { type: 'int', min: 1, max: 65535, env: 'SMTP_PORT', default: '587', group: 'smtp', label: 'SMTP port' },
   smtpSecure: {
     type: 'bool',
     env: 'SMTP_SECURE',
@@ -97,14 +100,14 @@ export const SETTING_SPECS = {
     label: 'Test addresses',
   },
   sendDelayMs: {
-    type: 'int',
+    type: 'int', min: 0, max: 600000,
     env: 'SEND_DELAY_MS',
     default: '10000',
     group: 'send',
     label: 'Delay between emails (ms)',
   },
   sendBatchSize: {
-    type: 'int',
+    type: 'int', min: 1, max: 1000,
     env: 'SEND_BATCH_SIZE',
     default: '50',
     group: 'send',
@@ -112,21 +115,21 @@ export const SETTING_SPECS = {
     help: 'The connection is closed and reopened after this many, to stay under provider per-session limits.',
   },
   sendConcurrency: {
-    type: 'int',
+    type: 'int', min: 1, max: 20,
     env: 'SEND_CONCURRENCY',
     default: '1',
     group: 'send',
     label: 'Parallel SMTP connections',
   },
   sendMaxPerHour: {
-    type: 'int',
+    type: 'int', min: 1, max: 100000,
     env: 'SEND_MAX_PER_HOUR',
     default: '300',
     group: 'send',
     label: 'Max emails per hour',
     help: 'Conservative until the mail host confirms its real cap. Exceeding it can get the account throttled mid-campaign.',
   },
-  sendMaxPerDay: { type: 'int', env: 'SEND_MAX_PER_DAY', default: '2000', group: 'send', label: 'Max emails per day' },
+  sendMaxPerDay: { type: 'int', min: 1, max: 1000000, env: 'SEND_MAX_PER_DAY', default: '2000', group: 'send', label: 'Max emails per day' },
   sendQuietHours: {
     type: 'string',
     env: 'SEND_QUIET_HOURS',
@@ -140,7 +143,7 @@ export const SETTING_SPECS = {
     help: 'Local-time window when nothing is sent, as startHour-endHour (e.g. 22-7). Enter "off" to disable — leaving it blank falls back to the SEND_QUIET_HOURS environment variable instead.',
   },
   sendPerDomainPerMinute: {
-    type: 'int',
+    type: 'int', min: 1, max: 1000,
     env: 'SEND_PER_DOMAIN_PER_MINUTE',
     default: '12',
     group: 'send',
@@ -148,7 +151,7 @@ export const SETTING_SPECS = {
     help: 'Protects inbox placement when a list is heavy on one provider (e.g. gmail.com).',
   },
   sendMaxAttempts: {
-    type: 'int',
+    type: 'int', min: 1, max: 10,
     env: 'SEND_MAX_ATTEMPTS',
     default: '3',
     group: 'send',
@@ -184,7 +187,7 @@ export const SETTING_SPECS = {
     label: 'IMAP host',
     help: 'Usually the same server as SMTP.',
   },
-  imapPort: { type: 'int', env: 'IMAP_PORT', default: '993', group: 'bounce', label: 'IMAP port' },
+  imapPort: { type: 'int', min: 1, max: 65535, env: 'IMAP_PORT', default: '993', group: 'bounce', label: 'IMAP port' },
   imapSecure: {
     type: 'bool',
     env: 'IMAP_SECURE',
@@ -226,7 +229,7 @@ export const SETTING_SPECS = {
     help: 'Optional folder name. Blank leaves every message where it is — the UID cursor is what stops a message being read twice, so moving is tidiness, not correctness.',
   },
   bounceSoftThreshold: {
-    type: 'int',
+    type: 'int', min: 1, max: 100,
     env: 'BOUNCE_SOFT_THRESHOLD',
     default: '4',
     group: 'bounce',
@@ -234,7 +237,7 @@ export const SETTING_SPECS = {
     help: 'A 4.x.x bounce is temporary — a full mailbox, a greylisting server. Suppressing on the first one throws away good addresses; this many inside the window below is treated as a real failure.',
   },
   bounceSoftWindowDays: {
-    type: 'int',
+    type: 'int', min: 1, max: 365,
     env: 'BOUNCE_SOFT_WINDOW_DAYS',
     default: '14',
     group: 'bounce',
@@ -242,7 +245,7 @@ export const SETTING_SPECS = {
     help: 'Older soft bounces stop counting, so an address that failed during one bad week is not suppressed a year later.',
   },
   bounceMaxPerRun: {
-    type: 'int',
+    type: 'int', min: 1, max: 5000,
     env: 'BOUNCE_MAX_PER_RUN',
     default: '200',
     group: 'bounce',
@@ -266,12 +269,12 @@ export const SETTING_SPECS = {
 
   // ─── Auth ──────────────────────────────────────────────────────────────────
   authMaxFailedAttempts: {
-    type: 'int',
+    type: 'int', min: 1, max: 100,
     default: '5',
     group: 'auth',
     label: 'Failed sign-ins before lockout',
   },
-  authLockoutMinutes: { type: 'int', default: '15', group: 'auth', label: 'Lockout duration (minutes)' },
+  authLockoutMinutes: { type: 'int', min: 1, max: 1440, default: '15', group: 'auth', label: 'Lockout duration (minutes)' },
 } as const satisfies Record<string, SettingSpec>
 
 export type SettingKey = keyof typeof SETTING_SPECS
@@ -425,6 +428,10 @@ export interface SettingFieldView {
   value: string
   /** Secrets only: whether a value exists, so the UI can show "saved". */
   isSet: boolean
+  /** Hardcoded fallback, shown as a hint. Never set for a secret. */
+  defaultValue?: string
+  min?: number
+  max?: number
 }
 
 export interface SettingGroupView {
@@ -458,6 +465,9 @@ export async function getSettingsView(): Promise<SettingGroupView[]> {
       secret,
       value: secret ? '' : raw[key],
       isSet: secret ? raw[key] !== '' : false,
+      defaultValue: secret ? undefined : spec.default || undefined,
+      min: spec.min,
+      max: spec.max,
     })
   }
 

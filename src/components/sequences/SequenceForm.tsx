@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { useUnsavedChangesGuard } from '@/lib/hooks/useUnsavedChangesGuard'
 import { useRouter } from 'next/navigation'
 import toast from 'react-hot-toast'
 import { Loader2, Plus, Trash2 } from 'lucide-react'
@@ -50,6 +51,12 @@ export function SequenceForm({ sequence, options }: { sequence?: SequenceFormVal
   const [busy, setBusy] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
 
+  // Compared against the values the form opened with; cleared once a save succeeds.
+  const snapshot = JSON.stringify([name, description, campaignId, eventId, maxFollowUps, steps])
+  const [initialSnapshot] = useState(snapshot)
+  const [leaving, setLeaving] = useState(false)
+  useUnsavedChangesGuard(!leaving && snapshot !== initialSnapshot)
+
   const campaignEvent = options.campaigns.find((c) => c.id === campaignId)?.eventId ?? null
   const hasEvent = Boolean(eventId || campaignEvent)
 
@@ -82,10 +89,12 @@ export function SequenceForm({ sequence, options }: { sequence?: SequenceFormVal
     try {
       if (sequence) {
         await api(`/api/sequences/${sequence.id}`, 'PATCH', parsed.data)
+        setLeaving(true)
         toast.success('Sequence saved')
         router.push(`/sequences/${sequence.id}`)
       } else {
         const res = await api<{ sequence: { id: string } }>('/api/sequences', 'POST', parsed.data)
+        setLeaving(true)
         toast.success('Sequence created — it is off until you switch it on')
         router.push(`/sequences/${res.sequence.id}`)
       }

@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { useUnsavedChangesGuard } from '@/lib/hooks/useUnsavedChangesGuard'
 import { useRouter } from 'next/navigation'
 import toast from 'react-hot-toast'
 import { ImageIcon, Loader2, Upload, X } from 'lucide-react'
@@ -62,6 +63,12 @@ export function EventForm({ event }: { event?: EventFormValue }) {
   const [busy, setBusy] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
 
+  // Compared against the values the form opened with; cleared once a save succeeds.
+  const snapshot = JSON.stringify([name, type, description, startsAt, endsAt, venue, city, capacity, deadline, banner, schema])
+  const [initialSnapshot] = useState(snapshot)
+  const [leaving, setLeaving] = useState(false)
+  useUnsavedChangesGuard(!leaving && snapshot !== initialSnapshot)
+
   async function onUploadBanner(file: File) {
     setUploading(true)
     try {
@@ -119,6 +126,7 @@ export function EventForm({ event }: { event?: EventFormValue }) {
         payload
       )
       toast.success(event ? 'Event saved' : 'Event created')
+      setLeaving(true)
       router.push(`/events/${event?.id ?? saved.event.id}`)
       router.refresh()
     } catch {

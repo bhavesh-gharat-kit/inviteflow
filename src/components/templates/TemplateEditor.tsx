@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { useUnsavedChangesGuard } from '@/lib/hooks/useUnsavedChangesGuard'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import toast from 'react-hot-toast'
@@ -44,6 +45,11 @@ export function TemplateEditor({ template, initial, contacts: initialContacts, c
   const [sending, setSending] = useState(false)
   const [version, setVersion] = useState(template?.version ?? 0)
   const [templateId, setTemplateId] = useState(template?.id)
+  // What is saved on the server; anything different is an unsaved edit.
+  const [savedSnapshot, setSavedSnapshot] = useState(() =>
+    JSON.stringify([initial.name, initial.subject, initial.htmlBody, initial.textBody])
+  )
+  useUnsavedChangesGuard(canWrite && savedSnapshot !== JSON.stringify([name, subject, htmlBody, textBody]))
 
   const subjectRef = useRef<HTMLInputElement>(null)
   const htmlRef = useRef<HTMLTextAreaElement>(null)
@@ -128,10 +134,12 @@ export function TemplateEditor({ template, initial, contacts: initialContacts, c
       if (templateId) {
         const res = await api<{ template: { version: number } }>(`/api/templates/${templateId}`, 'PATCH', { ...parsed.data, version }, { quiet: true })
         setVersion(res.template.version)
+        setSavedSnapshot(JSON.stringify([name, subject, htmlBody, textBody]))
         toast.success('Template saved')
         router.refresh()
       } else {
         const res = await api<{ template: { id: string; version: number } }>('/api/templates', 'POST', parsed.data, { quiet: true })
+        setSavedSnapshot(JSON.stringify([name, subject, htmlBody, textBody]))
         toast.success('Template created')
         setTemplateId(res.template.id)
         setVersion(res.template.version)

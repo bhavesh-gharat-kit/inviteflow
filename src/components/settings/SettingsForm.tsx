@@ -6,6 +6,8 @@ import { Controller, useForm, type Resolver } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import toast from 'react-hot-toast'
 import { Loader2, Send } from 'lucide-react'
+import { PasswordInput } from '@/components/ui/PasswordInput'
+import { useUnsavedChangesGuard } from '@/lib/hooks/useUnsavedChangesGuard'
 import type { SettingFieldView, SettingGroupView } from '@/lib/settings'
 import { buildSettingsSchema } from '@/lib/validation/settings'
 
@@ -38,9 +40,8 @@ function FieldInput({ field, form }: { field: SettingFieldView; form: ReturnType
 
   if (field.secret) {
     return (
-      <input
+      <PasswordInput
         id={id}
-        type="password"
         autoComplete="new-password"
         placeholder={field.isSet ? '•••••••• saved — type to replace' : 'Not set'}
         className="field-input"
@@ -53,7 +54,10 @@ function FieldInput({ field, form }: { field: SettingFieldView; form: ReturnType
     <input
       id={id}
       type={field.type === 'int' ? 'number' : 'text'}
-      min={field.type === 'int' ? 0 : undefined}
+      inputMode={field.type === 'int' ? 'numeric' : undefined}
+      min={field.type === 'int' ? (field.min ?? 0) : undefined}
+      max={field.type === 'int' ? field.max : undefined}
+      placeholder={field.defaultValue ? `Default: ${field.defaultValue}` : undefined}
       className="field-input"
       {...register(field.key)}
     />
@@ -103,7 +107,7 @@ export function SettingsForm({ groups }: { groups: SettingGroupView[] }) {
 
   const fields = useMemo(() => groups.flatMap((g) => g.fields), [groups])
   const schema = useMemo(
-    () => buildSettingsSchema(Object.fromEntries(fields.map((f) => [f.key, { type: f.type }]))),
+    () => buildSettingsSchema(Object.fromEntries(fields.map((f) => [f.key, { type: f.type, min: f.min, max: f.max }]))),
     [fields]
   )
   const defaultValues = useMemo(() => Object.fromEntries(fields.map((f) => [f.key, f.value])), [fields])
@@ -113,8 +117,10 @@ export function SettingsForm({ groups }: { groups: SettingGroupView[] }) {
     handleSubmit,
     reset,
     getValues,
-    formState: { errors, isSubmitting, dirtyFields },
+    formState: { errors, isSubmitting, dirtyFields, isDirty },
   } = form
+
+  useUnsavedChangesGuard(isDirty)
 
   async function onSubmit(values: Values) {
     // Send only what the admin actually touched. Besides keeping secrets out of
@@ -146,9 +152,26 @@ export function SettingsForm({ groups }: { groups: SettingGroupView[] }) {
   }
 
   return (
+    <div className="lg:grid lg:grid-cols-[11rem_minmax(0,1fr)] lg:gap-6">
+      {/* Section index: the page is long, so jump straight to a group. */}
+      <nav aria-label="Settings sections" className="mb-4 lg:mb-0">
+        <ul className="flex flex-wrap gap-1 lg:sticky lg:top-20 lg:flex-col">
+          {groups.map((group) => (
+            <li key={group.group}>
+              <a
+                href={`#settings-${group.group}`}
+                className="block rounded-lg px-3 py-1.5 text-sm text-slate-600 hover:bg-white hover:text-slate-900"
+              >
+                {group.label}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-5" noValidate>
       {groups.map((group) => (
-        <section key={group.group} className="card overflow-hidden">
+        <section key={group.group} id={`settings-${group.group}`} className="card scroll-mt-20 overflow-hidden">
           <h2 className="border-b border-slate-100 px-5 py-3 text-sm font-semibold text-slate-900">{group.label}</h2>
           <div className="space-y-4 p-5">
             {group.fields.map((field) => (
@@ -160,10 +183,11 @@ export function SettingsForm({ groups }: { groups: SettingGroupView[] }) {
                 {errors[field.key] ? (
                   <p className="field-error">{errors[field.key]?.message}</p>
                 ) : (
-                  (field.help || field.type === 'csv') && (
+                  (field.help || field.type === 'csv' || field.max !== undefined) && (
                     <p className="mt-1.5 text-xs text-slate-500">
                       {field.help}
                       {field.type === 'csv' && ' Separate multiple values with commas.'}
+                      {field.max !== undefined && ` Allowed: ${field.min ?? 0}–${field.max.toLocaleString('en-IN')}.`}
                     </p>
                   )
                 )}
@@ -174,12 +198,22 @@ export function SettingsForm({ groups }: { groups: SettingGroupView[] }) {
         </section>
       ))}
 
-      <div className="flex justify-end">
-        <button type="submit" disabled={isSubmitting} className="btn-primary">
+      {/* Sticky so Save is reachable from any section, not only at the bottom. */}
+      <div className="sticky bottom-0 z-10 flex items-center justify-end gap-3 rounded-t-lg border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur">
+        <p className={`mr-auto text-sm ${isDirty ? 'text-amber-700' : 'text-slate-500'}`} role="status">
+          {isDirty ? 'You have unsaved changes.' : 'All changes saved.'}
+        </p>
+        {isDirty && (
+          <button type="button" className="btn-secondary" onClick={() => reset()} disabled={isSubmitting}>
+            Discard
+          </button>
+        )}
+        <button type="submit" disabled={isSubmitting || !isDirty} className="btn-primary">
           {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
           Save settings
         </button>
       </div>
     </form>
+    </div>
   )
 }

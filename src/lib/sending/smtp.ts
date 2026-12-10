@@ -84,11 +84,37 @@ export function assertSmtpConfigured(config: SmtpConfig): void {
   if (missing.length > 0) throw new SmtpNotConfiguredError(missing)
 }
 
+/**
+ * The name this machine announces in EHLO.
+ *
+ * Left alone, nodemailer uses os.hostname() only when it contains a dot; on a
+ * VPS with a bare hostname it announces the literal `[127.0.0.1]`. The relay
+ * (mail.kumarinfotech.com) still answers `250 OK`, so every send is logged as
+ * delivered, but Gmail then shows the message neither in the inbox nor in
+ * spam. Announcing a real name that resolves to this server fixes it — the
+ * same fix Batchly on this host needed.
+ *
+ * SMTP_HELO_NAME wins; otherwise the host of NEXTAUTH_URL, since the app is
+ * served from the machine that sends its mail. A value without a dot is
+ * ignored because it is no better than what nodemailer would pick.
+ */
+export function smtpHeloName(env: Record<string, string | undefined> = process.env): string | undefined {
+  const explicit = env.SMTP_HELO_NAME?.trim()
+  if (explicit) return explicit
+  try {
+    const host = new URL(env.NEXTAUTH_URL ?? '').hostname
+    return host.includes('.') ? host : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function createSmtpTransport(config: SmtpConfig): Transporter {
   return nodemailer.createTransport({
     host: config.host,
     port: config.port,
     secure: config.secure,
+    name: smtpHeloName(),
     auth: config.user ? { user: config.user, pass: config.password } : undefined,
     // A dead host must fail an admin's request in seconds, not hang it.
     connectionTimeout: 10_000,

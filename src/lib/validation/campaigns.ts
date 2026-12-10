@@ -48,6 +48,13 @@ const optionalName = z
   .optional()
   .transform((v) => v ?? null)
 
+/**
+ * react-hook-form submits an untouched input as '', and z.coerce turns that into
+ * an Invalid Date or 0. Blank means "not set" — without this, "Send now" fails on
+ * the hidden date field and the submit button appears to do nothing.
+ */
+const blankToNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v)
+
 export const campaignInputSchema = z
   .object({
     name: z.string().trim().min(1, 'Name is required').max(200, 'At most 200 characters'),
@@ -72,10 +79,10 @@ export const campaignInputSchema = z
     replyTo: optionalEmail,
     sendMode: z.enum(['now', 'schedule']).default('now'),
     /** Required when sendMode is 'schedule'. */
-    scheduledAt: z.coerce.date().nullable().optional().default(null),
+    scheduledAt: z.preprocess(blankToNull, z.coerce.date().nullable()).optional().default(null),
     /** Per-campaign { delayMs, batchSize }. Caps stay global on purpose. */
-    delayMsOverride: z.coerce.number().int().min(0).max(600_000).nullable().optional().default(null),
-    batchSizeOverride: z.coerce.number().int().min(1).max(1_000).nullable().optional().default(null),
+    delayMsOverride: z.preprocess(blankToNull, z.coerce.number().int().min(0).max(600_000).nullable()).optional().default(null),
+    batchSizeOverride: z.preprocess(blankToNull, z.coerce.number().int().min(1).max(1_000).nullable()).optional().default(null),
   })
   .refine((v) => v.sendMode !== 'schedule' || v.scheduledAt !== null, {
     message: 'Pick a date and time to send',

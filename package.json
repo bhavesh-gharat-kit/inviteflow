@@ -16,6 +16,7 @@
     "db:seed": "tsx prisma/seed.ts",
     "user:create": "tsx scripts/create-user.ts",
     "user:reset-password": "tsx scripts/reset-password.ts",
+    "contacts:backfill-phones": "tsx scripts/backfill-phones.ts",
     "worker": "tsx scripts/worker.ts"
   },
   "dependencies": {

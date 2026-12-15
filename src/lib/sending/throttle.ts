@@ -216,7 +216,19 @@ export function parseQuietHours(raw: string): QuietHours | null {
   return { start, end }
 }
 
-export function inQuietHours(throttle: Throttle, now: Date): boolean {
+/**
+ * The two fields the quiet-hours maths actually needs.
+ *
+ * Narrower than `Throttle` on purpose: phase 9's WhatsApp throttle has its own
+ * window and its own caps but the same zone-aware, DST-correct arithmetic, and
+ * one implementation of "is it 22:30 in Kolkata?" is worth more than two.
+ */
+export interface QuietHoursConfig {
+  quietHours: QuietHours | null
+  timezone: string
+}
+
+export function inQuietHours(throttle: QuietHoursConfig, now: Date): boolean {
   const q = throttle.quietHours
   if (!q) return false
   const hour = zonedParts(now, throttle.timezone).hour
@@ -224,7 +236,7 @@ export function inQuietHours(throttle: Throttle, now: Date): boolean {
 }
 
 /** When the current quiet window ends — for the ETA and the worker's sleep. */
-export function quietHoursEnd(throttle: Throttle, now: Date): Date | null {
+export function quietHoursEnd(throttle: QuietHoursConfig, now: Date): Date | null {
   const q = throttle.quietHours
   if (!q || !inQuietHours(throttle, now)) return null
   // Step hour by hour rather than doing offset arithmetic: correct across DST

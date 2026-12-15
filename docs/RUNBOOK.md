@@ -230,9 +230,11 @@ So, on Vercel, pick one:
   * * * * *   curl -fsS -X POST https://inviteflow.example.com/api/cron/dispatch  -H "x-cron-secret: $CRON_SECRET" >/dev/null
   */5 * * * * curl -fsS -X POST https://inviteflow.example.com/api/cron/sequences -H "x-cron-secret: $CRON_SECRET" >/dev/null
   */10 * * * * curl -fsS -X POST https://inviteflow.example.com/api/cron/bounces  -H "x-cron-secret: $CRON_SECRET" >/dev/null
+  # Only if WhatsApp is in use.
+  * * * * *   curl -fsS -X POST https://inviteflow.example.com/api/cron/wa-dispatch -H "x-cron-secret: $CRON_SECRET" >/dev/null
   ```
 
-  All three accept `GET` as well, because most hosted pingers only issue GETs.
+  All of them accept `GET` as well, because most hosted pingers only issue GETs.
   Vercel Cron sends `Authorization: Bearer $CRON_SECRET`, which the same check
   accepts.
 
@@ -291,6 +293,13 @@ It sets a temporary password (appended to `.admin-credentials.txt`), forces a
 change at next sign-in, clears any lockout and reactivates the account.
 
 ### Then, in order
+
+**Quickest path:** sign in, set your password, then open **Connect your email**
+(`/setup`, linked from Home). It asks four questions, saves the mail settings
+and sends a test email to the signed-in admin. Practice mode stays on until you
+switch it off in Settings. The numbered list below is the same thing done by
+hand, plus the extras (bounce polling, deliverability) that guided setup does
+not touch.
 
 1. **Settings → SMTP** — host, user, password, From name and address. The From
    address should be at the domain whose SPF and DKIM you control.
@@ -419,3 +428,147 @@ SELECT DATE(received_at) d, type, COUNT(*) FROM bounces
 
 A hard-bounce rate above 2% of sends is where mailbox providers start
 throttling. `/reports` flags it; see [DELIVERABILITY.md](DELIVERABILITY.md).
+
+---
+
+## 8. WhatsApp (phase 9)
+
+WhatsApp is **off** until `waEnabled` is turned on, and until then the runners
+skip the WhatsApp queue entirely and campaigns can be drafted but not launched.
+Nothing below is needed to run the email side.
+
+Two things make this different from the SMTP setup and both bite:
+
+- **Every message is billed and arrives on a real handset.** There is no
+  equivalent of "it went to spam, no harm done". Test mode is on by default;
+  leave it on until a real send to your own number has worked.
+- **Delivery is asynchronous.** The API answers "accepted" with a `wamid`.
+  Delivered, read and failed arrive later over a webhook — which means *without
+  the webhook subscribed, every campaign shows 0% delivered forever*, however
+  well it actually went.
+
+### 8.1 Credentials
+
+At [developers.facebook.com](https://developers.facebook.com) → your app:
+
+| Setting | Where it comes from |
+|---|---|
+| `waPhoneNumberId` | WhatsApp → API Setup → **Phone number ID** (not the phone number) |
+| `waBusinessAccountId` | WhatsApp → API Setup → **WhatsApp Business Account ID** |
+| `waAccessToken` | A **system user** token (Business Settings → System Users → Generate token) with `whatsapp_business_messaging` and `whatsapp_business_management` |
+| `waAppSecret` | Settings → Basic → **App secret** |
+| `waWebhookVerifyToken` | Any string you invent — it goes in both places in §8.2 |
+
+**Do not ship the 24-hour token** from the API Setup page. It is for a first
+test only; when it expires every send fails with Meta code 190, the dispatcher
+treats that as fatal and stops the chunk, and the campaign sits at PAUSED-looking
+progress with `whatsapp dispatch api-error` in the worker log.
+
+Paste them into **Settings → WhatsApp Cloud API** (preferred — the token and app
+secret are stored masked and never sent back to the browser) or set the `WA_*`
+env vars from `.env.example`. The database wins over the environment.
+
+Then press **Check connection**. It reads the sending number's own record, sends
+nothing, costs nothing, and proves the token, the phone number ID and the API
+version work together. It also shows the two figures that decide what a campaign
+can do:
+
+- **Quality rating** — green / yellow / red. Red gets the messaging tier cut and,
+  left alone, the number restricted.
+- **Messaging tier** — Meta's ceiling on *unique recipients per rolling 24 hours*
+  (1K / 10K / 100K / unlimited). **Set `waMaxPerDay` below it.** Meta enforces
+  its own ceiling and rejects the overflow; queueing past the tier produces
+  failures, not a wait.
+
+### 8.2 Subscribe the webhook
+
+Without this, status receipts and STOP replies never arrive.
+
+1. The callback URL is `https://<your-host>/api/webhooks/whatsapp`. It must be
+   publicly reachable over **https** with a valid certificate — Meta will not
+   call a self-signed host or a localhost tunnel it cannot verify. For local
+   work use an `ngrok`/`cloudflared` https URL.
+2. In the app: WhatsApp → Configuration → Webhook → **Edit**. Paste the callback
+   URL and, as the verify token, **exactly** the string in
+   `waWebhookVerifyToken`. Meta immediately issues a `GET` with
+   `hub.challenge`; a mismatch shows as "The callback URL or verify token
+   couldn't be validated".
+3. Subscribe to the **`messages`** field. That single field carries both the
+   status receipts (sent / delivered / read / failed) and inbound replies, which
+   is what STOP handling needs.
+4. Confirm: send one message (§8.4) and watch the campaign screen reach
+   *delivered*. If it stays at *accepted*, the webhook is not arriving.
+
+A callback with a bad or missing `X-Hub-Signature-256` is **refused**, and with
+no `waAppSecret` configured the endpoint answers `503` rather than accepting
+unsigned calls — the webhook moves campaign state, so it is not an open write
+surface. If Meta's dashboard reports delivery failures to the callback, check
+the app secret first.
+
+### 8.3 Templates
+
+A marketing message must use a template Meta has approved. Two routes:
+
+```
+Templates already created in Meta's dashboard
+  → /whatsapp/templates → Sync with Meta
+Templates written here
+  → /whatsapp/templates/new → Submit to Meta for approval → Sync to see the verdict
+```
+
+Either way, **set the parameter mapping** — what fills `{{1}}`, `{{2}}` — on the
+template's own screen. That mapping is the only part of a template this app owns;
+a sync never overwrites it. Give every expression a fallback
+(`contact.name | there`): WhatsApp rejects an empty parameter outright, so a
+blank field is not a worse message, it is a message that does not send.
+
+Sync again after any change at Meta. Approval, pausing and disabling all happen
+there and this app finds out only by asking.
+
+### 8.4 First send
+
+1. **Settings → WhatsApp → Send one real message**, to your own number, using
+   `hello_world` (it exists on every new account and takes no parameters — sync
+   once so this app knows it). This is a real, billed message.
+2. Leave `waTestMode` **on** and set `waTestNumbers` to your own number, then run
+   a two-contact campaign end to end. Every message goes to the test number; the
+   real audience is untouched.
+3. Check the campaign screen reaches *delivered*, and *read* once you open it.
+4. Reply **STOP** from that handset and confirm the number appears at
+   `/whatsapp/opt-outs` within a few seconds. This is the test worth doing: it
+   proves the webhook, the inbound branch and the opt-out write all work.
+5. **Then** turn test mode off.
+
+### 8.5 Running it
+
+The same worker handles both channels — no second process. Its WhatsApp pass is
+capped by `WA_CHUNK_MS` (default 30s) so the email queue is not starved, and the
+two channels' wake times are taken as a minimum so neither starves the other.
+
+```bash
+# VPS
+pm2 logs inviteflow-worker | grep -i whatsapp
+docker compose logs -f worker | grep -i wa
+# Serverless (vercel.json includes the schedule; see §4)
+curl -X POST https://host/api/cron/wa-dispatch -H "x-cron-secret: $CRON_SECRET"
+```
+
+The dispatcher's stop reason is in every log line and is the first thing to read:
+`disabled`, `no-active-campaigns`, `queue-empty`, `quiet-hours`, `hourly-cap`,
+`daily-cap`, `budget-exhausted`, `chunk-complete`, `aborted`, `api-error`. Only
+the last is a problem; the caps and quiet hours resume on their own and nothing
+is lost.
+
+### 8.6 When something is wrong
+
+| Symptom | Cause |
+|---|---|
+| Every send fails, code **190** | Token expired. It was the 24-hour token (§8.1). Replace it with a system user token. |
+| Every send fails, code **132001** | The template does not exist *in that language*. A template is identified by name **and** language; sync and check. |
+| Messages fail, code **132000** | A parameter was empty, or the count does not match the template. The campaign preview quantifies this per field before launch. |
+| Rows marked `FAILED`, code **131026** | Not a WhatsApp user. An `UNDELIVERABLE` opt-out is created automatically so it is not retried. |
+| Rows marked `SKIPPED`, code **131049** or **471** | Meta is limiting marketing messages to that person. Not a data problem; not a failure. |
+| Stuck at *accepted*, 0% delivered | The webhook is not arriving. §8.2. |
+| `wa-dispatch` says `daily-cap` well under the tier | `waMaxPerDay` is this app's cap, separate from Meta's tier. Raise it — but keep it under the tier. |
+| Nothing sends, log says `disabled` | `waEnabled` is off. |
+| Quality rating falling | Reduce volume, check that the audience genuinely opted in, and look at `/whatsapp/opt-outs` — a rising STOP count is the warning that precedes a restriction. |

@@ -1,15 +1,24 @@
 'use client'
 
 import { useMemo, useState } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Controller, useForm, type Resolver } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import toast from 'react-hot-toast'
 import { Loader2, Send } from 'lucide-react'
 import { PasswordInput } from '@/components/ui/PasswordInput'
+import { TestWhatsAppPanel } from '@/components/settings/TestWhatsAppPanel'
 import { useUnsavedChangesGuard } from '@/lib/hooks/useUnsavedChangesGuard'
 import type { SettingFieldView, SettingGroupView } from '@/lib/settings'
 import { buildSettingsSchema } from '@/lib/validation/settings'
+
+/**
+ * Groups that most people never need to open. Everything is still here and still
+ * saved by the same form — it is only folded away, so that the first thing an admin
+ * meets on this screen is "your sender" and not "Hard bounce suppression threshold".
+ */
+const ADVANCED_GROUPS = new Set(['send', 'bounce', 'wasend', 'auth'])
 
 type Values = Record<string, string>
 
@@ -122,6 +131,12 @@ export function SettingsForm({ groups }: { groups: SettingGroupView[] }) {
 
   useUnsavedChangesGuard(isDirty)
 
+  const essential = groups.filter((g) => !ADVANCED_GROUPS.has(g.group))
+  const advanced = groups.filter((g) => ADVANCED_GROUPS.has(g.group))
+  const [showAdvanced, setShowAdvanced] = useState(false)
+  // A validation error hiding inside the folded section would make Save look broken.
+  const advancedHasError = advanced.some((g) => g.fields.some((f) => errors[f.key]))
+
   async function onSubmit(values: Values) {
     // Send only what the admin actually touched. Besides keeping secrets out of
     // the request unless replaced, this stops an env-derived default being
@@ -151,27 +166,8 @@ export function SettingsForm({ groups }: { groups: SettingGroupView[] }) {
     router.refresh()
   }
 
-  return (
-    <div className="lg:grid lg:grid-cols-[11rem_minmax(0,1fr)] lg:gap-6">
-      {/* Section index: the page is long, so jump straight to a group. */}
-      <nav aria-label="Settings sections" className="mb-4 lg:mb-0">
-        <ul className="flex flex-wrap gap-1 lg:sticky lg:top-20 lg:flex-col">
-          {groups.map((group) => (
-            <li key={group.group}>
-              <a
-                href={`#settings-${group.group}`}
-                className="block rounded-lg px-3 py-1.5 text-sm text-slate-600 hover:bg-white hover:text-slate-900"
-              >
-                {group.label}
-              </a>
-            </li>
-          ))}
-        </ul>
-      </nav>
-
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-5" noValidate>
-      {groups.map((group) => (
-        <section key={group.group} id={`settings-${group.group}`} className="card scroll-mt-20 overflow-hidden">
+  const renderGroup = (group: SettingGroupView) => (
+    <section key={group.group} id={`settings-${group.group}`} className="card scroll-mt-20 overflow-hidden">
           <h2 className="border-b border-slate-100 px-5 py-3 text-sm font-semibold text-slate-900">{group.label}</h2>
           <div className="space-y-4 p-5">
             {group.fields.map((field) => (
@@ -195,8 +191,58 @@ export function SettingsForm({ groups }: { groups: SettingGroupView[] }) {
             ))}
           </div>
           {group.group === 'smtp' && <TestEmailButton />}
-        </section>
-      ))}
+          {group.group === 'whatsapp' && <TestWhatsAppPanel />}
+    </section>
+  )
+
+  return (
+    <div className="lg:grid lg:grid-cols-[11rem_minmax(0,1fr)] lg:gap-6">
+      {/* Section index: the page is long, so jump straight to a group. */}
+      <nav aria-label="Settings sections" className="mb-4 lg:mb-0">
+        <ul className="flex flex-wrap gap-1 lg:sticky lg:top-20 lg:flex-col">
+          {essential.map((group) => (
+            <li key={group.group}>
+              <a
+                href={`#settings-${group.group}`}
+                className="block rounded-lg px-3 py-1.5 text-sm text-slate-600 hover:bg-white hover:text-slate-900"
+              >
+                {group.label}
+              </a>
+            </li>
+          ))}
+          {advanced.length > 0 && (
+            <li>
+              <a
+                href="#settings-advanced"
+                onClick={() => setShowAdvanced(true)}
+                className="block rounded-lg px-3 py-1.5 text-sm text-slate-500 hover:bg-white hover:text-slate-900"
+              >
+                Advanced
+              </a>
+            </li>
+          )}
+        </ul>
+      </nav>
+
+    <form onSubmit={handleSubmit(onSubmit)} className="space-y-5" noValidate>
+      <div className="card flex flex-wrap items-center justify-between gap-3 border-indigo-200 bg-indigo-50/60 p-4 text-sm">
+        <p className="text-indigo-950">
+          <strong>New here?</strong> The guided setup connects your email in one screen and sends you a test.
+        </p>
+        <Link href="/setup" className="btn-secondary">Open guided setup</Link>
+      </div>
+
+      {essential.map((group) => renderGroup(group))}
+
+      {advanced.length > 0 && (
+        <details id="settings-advanced" className="scroll-mt-20" open={showAdvanced || advancedHasError} onToggle={(e) => setShowAdvanced((e.currentTarget as HTMLDetailsElement).open)}>
+          <summary className="card cursor-pointer list-none px-5 py-4 text-sm font-semibold text-slate-900">
+            Advanced settings
+            <span className="ml-2 font-normal text-slate-500">sending speed, bounce checking, sign-in security — most people never need these</span>
+          </summary>
+          <div className="mt-5 space-y-5">{advanced.map((group) => renderGroup(group))}</div>
+        </details>
+      )}
 
       {/* Sticky so Save is reachable from any section, not only at the bottom. */}
       <div className="sticky bottom-0 z-10 flex items-center justify-end gap-3 rounded-t-lg border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur">

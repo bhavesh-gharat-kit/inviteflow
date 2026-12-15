@@ -109,6 +109,12 @@ model User {
   events            Event[]
   sequences         Sequence[]
 
+  // Phase 9 (WhatsApp)
+  waTemplates         WaTemplate[]
+  waCampaignsCreated  WaCampaign[] @relation("WaCampaignCreatedBy")
+  waCampaignsLaunched WaCampaign[] @relation("WaCampaignLaunchedBy")
+  waOptOuts           WaOptOut[]
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -187,11 +193,25 @@ model Contact {
   name         String? @db.VarChar(190)
   organisation String? @db.VarChar(255)
   phone        String? @db.VarChar(60)
-  city         String? @db.VarChar(120)
-  state        String? @db.VarChar(120)
-  type         String? @db.VarChar(120)
-  website      String? @db.VarChar(500)
-  source       String? @db.VarChar(120)
+
+  // Phase 9. `phone` is whatever the source file had — "98765 43210",
+  // "+91-98765-43210", "0 9876543210". WhatsApp will only accept E.164, so the
+  // normalised form is stored alongside rather than overwriting it: the
+  // original is the audit trail, this column is what the sender uses.
+  //
+  // Derived by normalisePhone() on every write (import, form, API). Null means
+  // "could not be made into a number", which is what makes a contact
+  // unreachable on WhatsApp — exactly as a null `email` makes it unmailable.
+  //
+  // Deliberately NOT unique: two people at one organisation legitimately share
+  // a landline, and email/identityKey already own de-duplication.
+  phoneE164 String? @map("phone_e164") @db.VarChar(20)
+
+  city    String? @db.VarChar(120)
+  state   String? @db.VarChar(120)
+  type    String? @db.VarChar(120)
+  website String? @db.VarChar(500)
+  source  String? @db.VarChar(120)
 
   // Every CSV column that was not mapped to a field above.
   customFields Json? @map("custom_fields")
@@ -206,10 +226,13 @@ model Contact {
   messages    Message[]
   invitations Invitation[]
   enrollments SequenceEnrollment[]
+  waMessages  WaMessage[]
+  waInbound   WaInboundMessage[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  @@index([phoneE164])
   @@index([importBatchId])
   @@index([organisation])
   @@index([name])
@@ -228,6 +251,7 @@ model ContactList {
   members       ContactListMember[]
   importBatches ImportBatch[]
   campaigns     CampaignList[]
+  waCampaigns   WaCampaignList[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -801,6 +825,7 @@ model Event {
   invitations Invitation[]
   campaigns   Campaign[]
   sequences   Sequence[]
+  waCampaigns WaCampaign[]
 
   createdById String? @map("created_by_id")
   createdBy   User?   @relation(fields: [createdById], references: [id], onDelete: SetNull)
@@ -1186,4 +1211,382 @@ model MailboxCursor {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("mailbox_cursors")
+}
+
+// ============================================================================
+// WHATSAPP  (phase 9)
+// ============================================================================
+//
+// A second channel, deliberately built as its own set of tables rather than a
+// `channel` column on Campaign/Message. The two are not variations of one
+// thing:
+//
+//   • Email bodies are ours. WhatsApp marketing bodies are a template Meta has
+//     APPROVED, addressed by (name, language), filled through positional
+//     parameters. There is no "edit the copy and resend".
+//   • SMTP tells us "accepted" and then goes quiet; a bounce may arrive days
+//     later by mail. The Cloud API tells us sent → delivered → read → failed
+//     over a webhook, within seconds, per message id (`wamid`).
+//   • Opt-out is a reply of STOP to a phone number, not a tokenised link, and
+//     it must be honoured per phone number for every future send.
+//
+// Bolting that onto `messages` would mean a dozen nullable columns and an
+// `if (channel === …)` in the middle of the one function that must never send
+// twice. What IS shared is everything that should be: Contact, ContactList,
+// SendCounter (different scopes), AuditLog, RBAC and the claim-based queue
+// mechanics, which are copied in shape and proven in behaviour.
+
+enum WaTemplateCategory {
+  MARKETING // the one that needs opt-in and is rate-limited per user
+  UTILITY // order updates, appointment reminders — follows a user action
+  AUTHENTICATION // OTPs
+
+  @@map("wa_template_category")
+}
+
+enum WaTemplateStatus {
+  LOCAL // created here, never submitted to Meta — unusable for sending
+  PENDING // submitted, awaiting review
+  APPROVED // the only status a campaign may launch with
+  REJECTED
+  PAUSED // Meta paused it for poor quality; sends fail
+  DISABLED // Meta disabled it permanently
+
+  @@map("wa_template_status")
+}
+
+enum WaHeaderFormat {
+  NONE
+  TEXT
+  IMAGE
+  DOCUMENT
+  VIDEO
+
+  @@map("wa_header_format")
+}
+
+// WhatsApp statuses are a *lifecycle*, not a set: a message goes
+// PENDING → CLAIMED → SENT → DELIVERED → READ, and READ never regresses to
+// DELIVERED however the webhook events are ordered or repeated. Compare
+// waStatusRank() in lib/whatsapp/status.ts, which is what enforces that.
+enum WaMessageStatus {
+  PENDING // waiting to be claimed
+  CLAIMED // a runner holds it; reclaimed after 10 min
+  SENT // the Cloud API accepted it and returned a wamid
+  DELIVERED // handset acknowledged
+  READ // blue ticks (only when the recipient has read receipts on)
+  FAILED // Meta rejected it, or it could not be delivered
+  SKIPPED // deliberately not sent: opted out, no number, campaign cancelled
+
+  @@map("wa_message_status")
+}
+
+enum WaOptOutReason {
+  STOP_REPLY // the recipient replied STOP / UNSUBSCRIBE (automatic, non-negotiable)
+  MANUAL // added by a human here
+  UNDELIVERABLE // repeated hard failures: not a WhatsApp user, invalid number
+  IMPORT // loaded from an existing do-not-contact list
+
+  @@map("wa_opt_out_reason")
+}
+
+// One row per (name, language) template as it exists AT META. Nothing here is
+// the source of truth for the copy — Meta is — so `syncedAt` matters: a
+// template approved in Business Manager is only sendable here after a sync.
+//
+// What IS ours is `paramMap`: WhatsApp templates take positional parameters
+// ({{1}}, {{2}}), which say nothing about what they mean. paramMap is the
+// ordered list of merge expressions that fill them, e.g.
+// ["contact.name", "event.name"], so the same contact fields that drive an
+// email also drive a WhatsApp send.
+model WaTemplate {
+  id String @id @default(cuid())
+
+  /// Meta's template name: lowercase letters, digits and underscores only.
+  name     String @db.VarChar(512)
+  /// Meta language code, e.g. "en", "en_US", "hi". Part of the identity.
+  language String @db.VarChar(10)
+
+  category WaTemplateCategory @default(MARKETING)
+  status   WaTemplateStatus   @default(LOCAL)
+
+  /// Meta's own id, once the template exists there. Null while LOCAL.
+  metaId String? @unique @map("meta_id") @db.VarChar(64)
+
+  headerFormat WaHeaderFormat @default(NONE) @map("header_format")
+  /// TEXT headers only. May itself carry one {{1}}.
+  headerText   String?        @map("header_text") @db.VarChar(120)
+  bodyText     String         @map("body_text") @db.Text
+  footerText   String?        @map("footer_text") @db.VarChar(120)
+
+  /// Raw buttons as Meta holds them: [{ type, text, url?, phone_number? }].
+  buttons    Json?
+  /// The whole `components` array from the Graph API, kept verbatim for audit.
+  components Json?
+
+  /// Ordered merge expressions for the BODY's {{1}}…{{n}}.
+  paramMap       Json  @map("param_map")
+  /// Same, for a TEXT header's {{1}}. Empty for every other header format.
+  headerParamMap Json? @map("header_param_map")
+
+  /// Meta's reason when status is REJECTED — shown verbatim, it is the only
+  /// explanation anyone gets.
+  rejectedReason String? @map("rejected_reason") @db.VarChar(500)
+  /// Meta's own quality signal: GREEN / YELLOW / RED. A RED template is about
+  /// to be paused, which is worth seeing before launching 10,000 messages.
+  qualityScore   String? @map("quality_score") @db.VarChar(20)
+
+  /// When this row last agreed with Meta. Null means never synced.
+  syncedAt DateTime? @map("synced_at")
+
+  campaigns WaCampaign[]
+
+  updatedById String? @map("updated_by_id")
+  updatedBy   User?   @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([name, language])
+  @@index([status])
+  @@index([category])
+  @@map("wa_templates")
+}
+
+model WaCampaign {
+  id   String @id @default(cuid())
+  name String @db.VarChar(200)
+
+  templateId String     @map("template_id")
+  template   WaTemplate @relation(fields: [templateId], references: [id])
+
+  /// Optional, same meaning as on an email campaign: an attached event gives
+  /// {{event.*}} their values and lets a parameter carry the RSVP link.
+  eventId String? @map("event_id")
+  event   Event?  @relation(fields: [eventId], references: [id], onDelete: Restrict)
+
+  /// Reuses the email campaign lifecycle unchanged — it fits exactly, and one
+  /// set of status semantics is worth more than a WhatsApp-flavoured copy.
+  status CampaignStatus @default(DRAFT)
+
+  /// For an IMAGE / DOCUMENT / VIDEO header: the public URL Meta fetches. One
+  /// per campaign, not per recipient — a header media id would expire.
+  headerMediaUrl String? @map("header_media_url") @db.VarChar(1000)
+
+  /// Dynamic suffixes for URL buttons, as an ordered array of merge
+  /// expressions — the same shape as WaTemplate.paramMap.
+  buttonParamMap Json? @map("button_param_map")
+
+  /// Captured from waTestMode at launch. The dispatcher ALSO re-reads the live
+  /// setting, so turning test mode on mid-campaign diverts the remainder.
+  isTestMode Boolean @default(false) @map("is_test_mode")
+
+  /// Per-campaign { delayMs? }. The hourly/daily caps are not overridable:
+  /// they protect the WhatsApp number's quality rating as a whole.
+  throttleOverrides Json? @map("throttle_overrides")
+
+  /// The count a human had to type to confirm. Live progress is always derived
+  /// from WaMessage rows, never from a counter column.
+  totalRecipients Int @default(0) @map("total_recipients")
+
+  scheduledAt DateTime? @map("scheduled_at")
+  startedAt   DateTime? @map("started_at")
+  completedAt DateTime? @map("completed_at")
+  pausedAt    DateTime? @map("paused_at")
+
+  lists    WaCampaignList[]
+  messages WaMessage[]
+
+  createdById  String? @map("created_by_id")
+  createdBy    User?   @relation("WaCampaignCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  launchedById String? @map("launched_by_id")
+  launchedBy   User?   @relation("WaCampaignLaunchedBy", fields: [launchedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([status])
+  @@index([status, scheduledAt])
+  @@index([templateId])
+  @@index([eventId])
+  @@index([createdAt])
+  @@map("wa_campaigns")
+}
+
+model WaCampaignList {
+  campaignId String      @map("campaign_id")
+  listId     String      @map("list_id")
+  campaign   WaCampaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  list       ContactList @relation(fields: [listId], references: [id], onDelete: Cascade)
+
+  @@id([campaignId, listId])
+  @@index([listId])
+  @@map("wa_campaign_lists")
+}
+
+// One row per recipient per WhatsApp campaign. Unique on
+// (campaignId, contactId) for the same reason the email queue is: enqueueing
+// is createMany({ skipDuplicates }), so a replayed launch cannot create a
+// second row, and therefore cannot message anybody twice.
+model WaMessage {
+  id Int @id @default(autoincrement())
+
+  campaignId String     @map("campaign_id")
+  campaign   WaCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  contactId String  @map("contact_id")
+  contact   Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  /// E.164, as it stood at enqueue time. Opt-out is re-checked against the
+  /// contact's CURRENT number immediately before the send.
+  phone String @db.VarChar(20)
+
+  status   WaMessageStatus @default(PENDING)
+  priority Int             @default(100)
+
+  /// Meta's message id, "wamid.…". The webhook's only handle on this row, so
+  /// it is unique and indexed. Null until the API has accepted the send.
+  wamid String? @unique @db.VarChar(128)
+
+  /// What was actually sent: the resolved positional parameters, as
+  /// { body: [...], header: [...], buttons: [...] }. The template copy lives
+  /// at Meta and can change under us; this is the record of this message.
+  params Json?
+
+  claimedBy String?   @map("claimed_by") @db.VarChar(64)
+  claimedAt DateTime? @map("claimed_at")
+
+  attempts      Int      @default(0)
+  nextAttemptAt DateTime @default(now()) @map("next_attempt_at")
+
+  sentAt      DateTime? @map("sent_at")
+  deliveredAt DateTime? @map("delivered_at")
+  readAt      DateTime? @map("read_at")
+  failedAt    DateTime? @map("failed_at")
+
+  /// Meta's numeric error code (131026 "not a WhatsApp user", 470 "outside the
+  /// window", …). Kept as the code AND the text: the code is what the
+  /// dispatcher's retry decision is made on.
+  errorCode Int?    @map("error_code")
+  error     String? @db.VarChar(1000)
+
+  /// Test mode: the number the message actually went to, when it was not
+  /// `phone`. Null on a normal send.
+  divertedTo String? @map("diverted_to") @db.VarChar(20)
+
+  /// From the webhook: which 24-hour conversation this was billed under, and
+  /// its pricing category. The honest answer to "what did this campaign cost".
+  conversationId  String? @map("conversation_id") @db.VarChar(128)
+  pricingCategory String? @map("pricing_category") @db.VarChar(40)
+
+  statusEvents WaStatusEvent[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([campaignId, contactId])
+  @@index([status, priority, id])
+  @@index([campaignId, status, priority, id])
+  @@index([status, claimedAt])
+  @@index([claimedBy])
+  @@index([campaignId, sentAt])
+  @@index([contactId])
+  @@index([phone, status, sentAt])
+  @@map("wa_messages")
+}
+
+// Every status callback, kept raw. Two reasons, both load-bearing:
+//
+//   • Idempotency. Meta retries a webhook until it gets a 200, so the same
+//     (wamid, status) arrives repeatedly. The unique key makes the write a
+//     no-op on a replay, which is what lets the handler stay a plain upsert.
+//   • Audit. A failure's full error payload is the only explanation of why a
+//     message did not arrive, and it is worth more than a truncated column.
+model WaStatusEvent {
+  id Int @id @default(autoincrement())
+
+  wamid  String          @db.VarChar(128)
+  status WaMessageStatus
+
+  /// Null when a callback arrives for a wamid we have no row for — which is
+  /// not an error: a test send from Business Manager does exactly that.
+  messageId Int?       @map("message_id")
+  message   WaMessage? @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  /// Meta's own timestamp for the event, not when we received it.
+  occurredAt DateTime @map("occurred_at")
+
+  errorCode Int?    @map("error_code")
+  error     String? @db.VarChar(1000)
+
+  payload Json
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([wamid, status])
+  @@index([messageId])
+  @@index([occurredAt])
+  @@map("wa_status_events")
+}
+
+// The WhatsApp counterpart of `suppressions`, and keyed the same way: on the
+// phone number, NOT on a Contact row. A number that asked to be left alone
+// stays left alone when its contact is deleted, re-imported, or never existed.
+model WaOptOut {
+  id    String @id @default(cuid())
+  /// E.164.
+  phone String @unique @db.VarChar(20)
+
+  reason WaOptOutReason
+  note   String?        @db.VarChar(500)
+
+  /// The inbound message that caused it, when a reply did.
+  inboundId String? @map("inbound_id") @db.VarChar(128)
+
+  createdById String? @map("created_by_id")
+  createdBy   User?   @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([reason])
+  @@index([createdAt])
+  @@map("wa_opt_outs")
+}
+
+// Inbound messages, stored for two narrow purposes: honouring STOP, and
+// knowing whether a number is inside its 24-hour service window. This is NOT
+// an inbox — nothing here is replied to.
+model WaInboundMessage {
+  /// Meta's wamid is the natural key; storing it as the id makes a replayed
+  /// webhook a duplicate-key no-op rather than a second row.
+  wamid String @id @db.VarChar(128)
+
+  /// E.164 of the sender, normalised on the way in.
+  phone String @db.VarChar(20)
+
+  /// Matched to a contact by phoneE164 when one exists. Null otherwise — an
+  /// unknown number may still send STOP, and it must still be honoured.
+  contactId String?  @map("contact_id")
+  contact   Contact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
+
+  /// "text", "button", "interactive", "image", …
+  type String  @db.VarChar(30)
+  /// Text body, button payload, or whatever carried words. Null for media.
+  body String? @db.Text
+
+  /// True when `body` matched the opt-out keywords. Set here as well as in
+  /// WaOptOut so "did we act on this?" is answerable from the message itself.
+  isOptOut Boolean @default(false) @map("is_opt_out")
+
+  /// Meta's timestamp. The 24-hour window is measured from the newest of these.
+  receivedAt DateTime @map("received_at")
+
+  payload Json
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([phone, receivedAt])
+  @@index([contactId])
+  @@index([isOptOut])
+  @@map("wa_inbound_messages")
 }

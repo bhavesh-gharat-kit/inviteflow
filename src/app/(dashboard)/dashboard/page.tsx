@@ -1,9 +1,10 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { CalendarCheck, Info, Plus, Send, TriangleAlert, Upload } from 'lucide-react'
+import { ChartBar, Check, Info, Send, TriangleAlert, Upload } from 'lucide-react'
 import { CampaignStatus, InvitationStatus, UserRole } from '@prisma/client'
 import { can, getSessionUser } from '@/lib/rbac'
 import { getDashboardData } from '@/lib/dashboard'
+import { getSetupStatus } from '@/lib/setup'
 
 // Everything on this route is derived from the signed-in session, so there is
 // nothing to prerender. `instant = false` opts it out of Next 16's
@@ -88,7 +89,7 @@ export default async function DashboardPage() {
   const user = await getSessionUser()
   const role = user?.role ?? ''
   const isAdmin = role === UserRole.ADMIN
-  const data = await getDashboardData()
+  const [data, setup] = await Promise.all([getDashboardData(), getSetupStatus()])
 
   const when = new Intl.DateTimeFormat('en-IN', {
     timeZone: data.timezone,
@@ -102,31 +103,61 @@ export default async function DashboardPage() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900">Welcome back, {user?.name.split(' ')[0]}</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            What is sending, what is coming up, and how the last 30 days went.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {can(role, 'contacts.write') && (
-            <Link href="/import/new" className="btn-secondary">
-              <Upload className="h-4 w-4" /> Import contacts
-            </Link>
-          )}
-          {can(role, 'events.write') && (
-            <Link href="/events/new" className="btn-secondary">
-              <CalendarCheck className="h-4 w-4" /> New event
-            </Link>
-          )}
-          {can(role, 'campaigns.write') && (
-            <Link href="/campaigns/new" className="btn-primary">
-              <Plus className="h-4 w-4" /> New campaign
-            </Link>
-          )}
-        </div>
+      <div>
+        <h1 className="text-xl font-semibold text-slate-900">Welcome, {user?.name.split(' ')[0]}</h1>
+        <p className="mt-1 text-sm text-slate-600">What would you like to do?</p>
       </div>
+
+      {/* Three doors, and nothing else on first sight. */}
+      <div className="grid gap-4 sm:grid-cols-3">
+        {can(role, 'campaigns.write') && (
+          <Link href="/send" className="group card flex flex-col gap-2 border-indigo-200 bg-indigo-600 p-5 text-white transition-colors hover:bg-indigo-700">
+            <Send className="h-6 w-6" />
+            <span className="text-lg font-semibold">Send a message</span>
+            <span className="text-sm text-indigo-100">Pick who, write it, send it. Three short steps.</span>
+          </Link>
+        )}
+        {can(role, 'contacts.write') && (
+          <Link href="/import" className="card flex flex-col gap-2 p-5 transition-colors hover:border-slate-300">
+            <Upload className="h-6 w-6 text-slate-500" />
+            <span className="text-lg font-semibold text-slate-900">Add people</span>
+            <span className="text-sm text-slate-600">Bring in a spreadsheet of names and email addresses.</span>
+          </Link>
+        )}
+        <Link href="/reports" className="card flex flex-col gap-2 p-5 transition-colors hover:border-slate-300">
+          <ChartBar className="h-6 w-6 text-slate-500" />
+          <span className="text-lg font-semibold text-slate-900">See how it went</span>
+          <span className="text-sm text-slate-600">Who opened, clicked or unsubscribed.</span>
+        </Link>
+      </div>
+
+      {/* Setup checklist: shown only until the three things are done. */}
+      {!(setup.emailConnected && setup.hasPeople && setup.hasSent) && (
+        <section className="card p-5" aria-label="Getting started">
+          <h2 className="text-sm font-semibold text-slate-900">Getting started</h2>
+          <ol className="mt-3 space-y-2.5">
+            {[
+              { done: setup.emailConnected, label: 'Connect your email', href: isAdmin ? '/setup' : null, hint: isAdmin ? 'So messages can be sent from your address.' : 'An admin needs to do this one.' },
+              { done: setup.hasPeople, label: 'Add the people you want to reach', href: can(role, 'contacts.write') ? '/send' : null, hint: 'Upload a spreadsheet — we match the columns for you.' },
+              { done: setup.hasSent, label: 'Send your first message', href: can(role, 'campaigns.write') ? '/send' : null, hint: 'You can send yourself a test first.' },
+            ].map((item) => (
+              <li key={item.label} className="flex items-start gap-3 text-sm">
+                <span className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${item.done ? 'bg-green-600 text-white' : 'border border-slate-300 text-transparent'}`}>
+                  <Check className="h-3 w-3" />
+                </span>
+                <span className="flex-1">
+                  {item.href && !item.done ? (
+                    <Link href={item.href} className="font-medium text-indigo-700 hover:underline">{item.label}</Link>
+                  ) : (
+                    <span className={item.done ? 'text-slate-500 line-through' : 'font-medium text-slate-900'}>{item.label}</span>
+                  )}
+                  {!item.done && <span className="block text-xs text-slate-500">{item.hint}</span>}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
 
       {warnings.length > 0 && (
         <ul className="space-y-2">
@@ -155,6 +186,8 @@ export default async function DashboardPage() {
         </ul>
       )}
 
+      {isAdmin && (
+        <>
       {/* Sending today, against the caps. */}
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="card p-4">
@@ -174,6 +207,8 @@ export default async function DashboardPage() {
           <Meter used={data.sentToday} cap={data.maxPerDay} />
         </div>
       </div>
+        </>
+      )}
 
       {/* Last 30 days. Same definitions as Reports, test sends excluded. */}
       <div>
@@ -295,19 +330,6 @@ export default async function DashboardPage() {
             </ul>
           )}
         </Panel>
-      )}
-
-      {data.active.length === 0 && data.last30.sent === 0 && can(role, 'campaigns.write') && (
-        <div className="card flex items-center gap-4 p-5">
-          <Send className="h-8 w-8 shrink-0 text-indigo-500" />
-          <div className="text-sm text-slate-600">
-            <p className="font-medium text-slate-900">Ready for your first send?</p>
-            <p className="mt-0.5">
-              Import contacts into a list, write a template, then create a campaign. Nothing goes out until you confirm
-              the preview.
-            </p>
-          </div>
-        </div>
       )}
     </div>
   )

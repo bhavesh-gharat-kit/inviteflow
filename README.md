@@ -1,9 +1,10 @@
 # InviteFlow
 
-Bulk email campaigns and event invitations — hackathon invites to colleges, cricket
-tournament invites to teams, webinar announcements, or a plain email blast.
+Bulk **email and WhatsApp** campaigns and event invitations — hackathon invites to
+colleges, cricket tournament invites to teams, webinar announcements, or a plain blast on
+either channel.
 
-Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0–8 are complete** (see below).
+Full design: [docs/PLAN.md](docs/PLAN.md). **Phases 0–9 are complete** (see below).
 Deploying it: [docs/RUNBOOK.md](docs/RUNBOOK.md). Before the first real send:
 [docs/DELIVERABILITY.md](docs/DELIVERABILITY.md).
 Per-phase build prompts: [docs/PHASE-PROMPTS.md](docs/PHASE-PROMPTS.md).
@@ -17,7 +18,7 @@ sectors and is not affected by anything here.
 ## Stack
 
 Next.js 16 (App Router) · React 19 · TypeScript · Tailwind v4 · NextAuth v4 (credentials)
-· Prisma 6 · MySQL/MariaDB · nodemailer (SMTP)
+· Prisma 6 · MySQL/MariaDB · nodemailer (SMTP) · WhatsApp Cloud API (Meta Graph)
 
 Deliberately mirrors `reliableverify` so conventions carry across: `(roles)`-style route
 groups, a DB-backed `Settings` layer, and the pluggable `local | s3 | mediahost` upload
@@ -56,7 +57,8 @@ printing it. Sign in, change the password when prompted, then delete that file.
 | `npm run db:seed` | Create the first admin, if none exists |
 | `npm run user:create -- --email a@b.com --name "A B" --role MANAGER` | Create an account from the CLI |
 | `npm run user:reset-password -- --email a@b.com` | Reset a password (and clear a lockout) when nobody can sign in |
-| `npm run worker` | The sending runner (VPS). Long-running loop over `dispatchChunk()`, the follow-up evaluator and the IMAP bounce poller; SIGTERM finishes the current message and releases the rest of its claim |
+| `npm run contacts:backfill-phones` | Fill `Contact.phoneE164` for rows that predate phase 9. Takes `--dry-run` |
+| `npm run worker` | The sending runner (VPS). Long-running loop over `dispatchChunk()`, the WhatsApp dispatcher, the follow-up evaluator and the IMAP bounce poller; SIGTERM finishes the current message and releases the rest of its claim |
 | `docker compose up -d --build` | The whole stack: Next.js, MariaDB, migrations and the worker. See [docs/RUNBOOK.md](docs/RUNBOOK.md) |
 
 ---
@@ -398,7 +400,130 @@ npx tsx scripts/qa/phase8-check.ts --live-only  # what the parser makes of the r
 > this was built on. The compose file parses, its start-order graph is right and the
 > standalone build it copies exists; the image build is unverified.
 
+
+## What phase 9 built
+
+A WhatsApp marketing channel on Meta's Cloud API, running beside the email one rather than
+inside it. Set it up with §8 of [docs/RUNBOOK.md](docs/RUNBOOK.md); the reasoning behind
+every choice below is §9j of [docs/PLAN.md](docs/PLAN.md).
+
+### Why it is a parallel module
+
+New `wa_*` tables and a `lib/whatsapp` dispatcher mirroring `lib/sending`, sharing
+`Contact`, `ContactList`, `SendCounter`, the audit log and RBAC. The email queue's
+invariants are the most load-bearing code in the app and they are correct; a `channel`
+column would have put every WhatsApp-shaped exception inside those queries. Two
+dispatchers that each stay simple, rather than one that is conditional throughout.
+
+A contact is a person, not a channel, so the same list can be invited on both.
+
+### Templates (`/whatsapp/templates`)
+
+You cannot write a WhatsApp marketing message. It must use a template Meta has approved,
+addressed by `(name, language)`, with **positional** parameters `{{1}}…{{n}}` that Meta
+renders from its own copy. So:
+
+- **Sync** pulls every template from the Graph API — status, category, quality rating.
+  It is the only way to learn that a template was approved overnight or paused this
+  morning.
+- **Submit** sends a template written here to Meta for approval, with example payloads
+  built from the parameter fallbacks.
+- A sync **never overwrites the parameter mapping**. That mapping — what fills `{{1}}` —
+  is the only part of a template this app owns. A sync resizes it when the placeholder
+  count changed at Meta and reports that.
+- Copy is locked in the editor once Meta has it, because editing locally would make the
+  screen disagree with what recipients receive.
+
+The mapping uses **the same merge-tag vocabulary as the email templates**, rendered
+through the same `lib/templates/render.ts` in text mode — one tag vocabulary, one lookup
+implementation. A quoted expression is a literal.
+
+### Phone numbers
+
+`Contact.phoneE164` is derived on every write path — form, API, CSV import — and
+backfilled by `scripts/backfill-phones.ts`. `normalisePhone` returns **null** rather than
+a guess: a number it cannot parse is dropped from the audience and named on the preview,
+because the alternative is a real, billed message to a stranger. `COUNTRY_RULES` encodes
+the length and leading-digit rules for 91, 1, 971 and 44. Not a unique column — two
+family members genuinely share a number.
+
+### Campaigns (`/whatsapp`)
+
+Same shape as an email campaign and for the same reasons: a mandatory preview, a
+confirmation that needs the recipient count **typed in full**, a claim-based MySQL queue
+with one row per recipient, pause / resume / cancel, and a server-side re-check of the
+count at launch so a stale tab cannot approve an audience that has since changed.
+
+What the preview adds for WhatsApp is **blank-parameter risk, quantified**: "412 of 3,100
+contacts have no city". An empty parameter is not a worse message — Meta rejects it
+outright with error 132000 — so a mapping with no fallback is a campaign that silently
+fails for part of its audience, and that is knowable before launch.
+
+### Delivery receipts
+
+The API answers *accepted*, with a `wamid`. Delivered, read and failed arrive later over
+`/api/webhooks/whatsapp`, out of order and more than once. Both halves of the defence are
+needed: `WaStatusEvent` is unique on `(wamid, status)` so a replayed payload is a no-op,
+and status only ever moves forward, with `FAILED` ranked above `READ` so a late failure is
+never lost.
+
+The callback is verified with `X-Hub-Signature-256` over the **raw** body using
+`timingSafeEqual`, and with no app secret configured it answers **503** rather than
+accepting unsigned calls — it moves campaign state, so it is not an open write surface.
+
+The campaign screen keeps polling after the queue is empty, because receipts arrive for
+hours afterwards. Read is labelled a floor, not a total: it only arrives when the
+recipient has read receipts switched on.
+
+### Opt-out (`/whatsapp/opt-outs`)
+
+Checked when the audience is resolved **and** again as each message is claimed — a
+campaign takes hours, and somebody who replies STOP at message 300 must be dropped from
+the remaining 9,700.
+
+A reply counts only when the **whole message** matches a keyword, allowing a small set of
+filler words around it. A substring match would make "non-stop flights to Dubai" an
+opt-out; the whole-message rule still catches "please STOP" and "band karo". Code 131026
+(not a WhatsApp user) creates an `UNDELIVERABLE` opt-out automatically. Removing a
+`STOP_REPLY` entry needs an explicit force, and says why.
+
+### Throttle and failures
+
+Delay, hourly cap, daily cap, max attempts and quiet hours, in the shared `send_counters`
+ledger under `wa-hour` / `wa-day` scopes. The caps are **not** overridable per campaign —
+they protect the number's quality rating, which every campaign shares. Quiet hours reuse
+the email channel's DST-correct implementation.
+
+Failures are classified by Meta's numeric code into retryable / fatal / undeliverable /
+per-user-limit, with retry as the default for anything unrecognised. Code 190 (expired
+token) is fatal and stops the chunk rather than marking 9,000 rows failed one at a time.
+A per-user marketing limit is `SKIPPED`, not `FAILED` — it is Meta throttling that
+recipient, not a problem with the data.
+
+**Test mode defaults to on.** A WhatsApp message is billed and lands on a real handset.
+
+### Not in phase 9, deliberately
+
+No free-form (non-template) messages, even inside the 24-hour service window; inbound
+messages are recorded but nothing answers them; media headers take a public https URL that
+Meta fetches rather than an upload; and WhatsApp is absent from the reports dashboard —
+mixing an email open rate with a WhatsApp read receipt in one table would invite exactly
+the comparison that is not valid.
+
+> **Not verified against the live API.** The migration was hand-written (MariaDB was not
+> running on the build machine) and no Meta credential has been exercised: template sync,
+> submission, the send call and the webhook are written to the documented shapes and
+> unit-tested where they are pure. Start with Settings → WhatsApp → **Check connection**,
+> which sends nothing. See §10 of [docs/PLAN.md](docs/PLAN.md).
+
 ---
+
+## The simplified flow
+
+Home has one big **Send a message** button. `/send` is a three-step wizard (who,
+what, review and send) built on the same services as the advanced screens, so
+every safety check still applies. `/setup` connects email in four questions.
+See PLAN §9k.
 
 ## Architecture notes
 

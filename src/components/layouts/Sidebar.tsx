@@ -4,44 +4,12 @@ import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import {
-  LayoutDashboard,
-  Users,
-  ListChecks,
-  FileText,
-  Send,
-  CalendarCheck,
-  Repeat,
-  ChartBar,
-  UserCog,
-  Settings,
-  ScrollText,
-  Upload,
-  Ban,
-  Mails,
-  Menu,
-  X,
-  type LucideIcon,
-} from 'lucide-react'
-import { NAV_ITEMS } from '@/lib/nav'
+import { LayoutDashboard, Users, Send, ChartBar, Settings, Mails, Menu, X, type LucideIcon } from 'lucide-react'
+import { NAV_GROUPS, activeChild } from '@/lib/nav'
 import { can } from '@/lib/rbac'
 import { cn } from '@/lib/utils'
 
-const ICONS: Record<string, LucideIcon> = {
-  LayoutDashboard,
-  Users,
-  ListChecks,
-  FileText,
-  Send,
-  CalendarCheck,
-  Repeat,
-  ChartBar,
-  UserCog,
-  Settings,
-  ScrollText,
-  Upload,
-  Ban,
-}
+const ICONS: Record<string, LucideIcon> = { LayoutDashboard, Users, Send, ChartBar, Settings }
 
 function Brand() {
   return (
@@ -56,44 +24,64 @@ function Brand() {
 
 function NavLinks({ role, onNavigate }: { role: string; onNavigate?: () => void }) {
   const pathname = usePathname()
-  const items = NAV_ITEMS.filter((item) => can(role, item.permission))
+
+  // A group is offered only when the role can use at least one of its children,
+  // and each child only when the role holds that child's own permission.
+  const groups = NAV_GROUPS.map((group) => ({
+    group,
+    children: group.children.filter((c) => can(role, c.permission)),
+  })).filter((g) => g.children.length > 0)
 
   return (
-    <nav aria-label="Main" className="flex-1 space-y-0.5 overflow-y-auto p-3">
-      {items.map((item) => {
-        const Icon = ICONS[item.icon] ?? LayoutDashboard
-        const active = pathname === item.href || pathname.startsWith(`${item.href}/`)
-
-        if (!item.built) {
-          return (
-            <div
-              key={item.href}
-              className="flex cursor-not-allowed items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-slate-400"
-              title={`Arrives in phase ${item.phase}`}
-            >
-              <Icon className="h-4 w-4" />
-              <span className="flex-1">{item.label}</span>
-              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
-                P{item.phase}
-              </span>
-            </div>
-          )
-        }
+    <nav aria-label="Main" className="flex-1 space-y-1 overflow-y-auto p-3">
+      {groups.map(({ group, children }) => {
+        const Icon = ICONS[group.icon] ?? LayoutDashboard
+        const current = activeChild(group, pathname)
+        const open = current !== null
+        // Where the group's own link goes: its first visible child, so a role
+        // that cannot "start a new message" is not sent to a page it cannot use.
+        const href = children.some((c) => c.href === group.href) ? group.href : children[0].href
 
         return (
-          <Link
-            key={item.href}
-            href={item.href}
-            onClick={onNavigate}
-            aria-current={active ? 'page' : undefined}
-            className={cn(
-              'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
-              active ? 'bg-indigo-50 text-indigo-700' : 'text-slate-700 hover:bg-slate-50',
+          <div key={group.key}>
+            <Link
+              href={href}
+              onClick={onNavigate}
+              aria-current={open && children.length === 1 ? 'page' : undefined}
+              className={cn(
+                'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
+                open ? 'bg-indigo-50 text-indigo-700' : 'text-slate-700 hover:bg-slate-50',
+              )}
+            >
+              <Icon className="h-4 w-4" />
+              {group.label}
+            </Link>
+
+            {/* The sub-links appear only while the section is open, which is what
+                keeps the menu at five words for somebody who is just looking. */}
+            {open && children.length > 1 && (
+              <ul className="mt-0.5 mb-1 ml-5 space-y-0.5 border-l border-slate-200 pl-3">
+                {children.map((child) => {
+                  const here = current?.href === child.href
+                  return (
+                    <li key={child.href}>
+                      <Link
+                        href={child.href}
+                        onClick={onNavigate}
+                        aria-current={here ? 'page' : undefined}
+                        className={cn(
+                          'block rounded-md px-2 py-1.5 text-sm transition-colors',
+                          here ? 'font-medium text-indigo-700' : 'text-slate-600 hover:text-slate-900',
+                        )}
+                      >
+                        {child.label}
+                      </Link>
+                    </li>
+                  )
+                })}
+              </ul>
             )}
-          >
-            <Icon className="h-4 w-4" />
-            {item.label}
-          </Link>
+          </div>
         )
       })}
     </nav>

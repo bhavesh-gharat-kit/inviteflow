@@ -24,6 +24,13 @@ export type Permission =
   | 'campaigns.read'
   | 'campaigns.write'
   | 'campaigns.send' // launch / pause / cancel a live send
+  // WhatsApp is its own permission rather than reusing campaigns.*: it costs
+  // money per message and a bad send burns the number's quality rating, so
+  // "may edit email campaigns" and "may send on WhatsApp" are worth being able
+  // to grant separately.
+  | 'whatsapp.read'
+  | 'whatsapp.write'
+  | 'whatsapp.send'
   | 'events.read'
   | 'events.write'
   | 'responses.read'
@@ -35,6 +42,7 @@ const VIEWER_PERMISSIONS: Permission[] = [
   'contacts.read',
   'templates.read',
   'campaigns.read',
+  'whatsapp.read',
   'events.read',
   'responses.read',
 ]
@@ -45,6 +53,8 @@ const MANAGER_PERMISSIONS: Permission[] = [
   'templates.write',
   'campaigns.write',
   'campaigns.send',
+  'whatsapp.write',
+  'whatsapp.send',
   'events.write',
 ]
 

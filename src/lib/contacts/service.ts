@@ -6,6 +6,7 @@ import { writeAudit } from '@/lib/audit'
 import { UserError } from '@/lib/users'
 import { identityKeyFor } from '@/lib/contacts/identity'
 import { buildContactWhere } from '@/lib/contacts/query'
+import { contactPhoneE164, defaultCountryCode } from '@/lib/whatsapp/contact-phone'
 import type { ContactInput, ContactListQuery } from '@/lib/validation/contacts'
 
 export const CONTACT_PAGE_SIZE = 25
@@ -91,7 +92,13 @@ function conflictMessage(err: Prisma.PrismaClientKnownRequestError): string {
     : 'A contact with that email already exists.'
 }
 
-function toData(input: ContactInput) {
+/**
+ * `countryCode` is passed in rather than read here so the function stays
+ * synchronous and every caller is forced to decide it deliberately. It is what
+ * turns a typed-in "98765 43210" into the +91… form the WhatsApp sender needs;
+ * see lib/whatsapp/contact-phone.ts.
+ */
+function toData(input: ContactInput, countryCode: string) {
   return {
     email: input.email,
     // Only email-less contacts carry an identity key (see schema.prisma).
@@ -99,6 +106,9 @@ function toData(input: ContactInput) {
     name: input.name,
     organisation: input.organisation,
     phone: input.phone,
+    // Derived on every write, never edited by hand. Null when the number could
+    // not be read, which is what makes the contact unreachable on WhatsApp.
+    phoneE164: contactPhoneE164(input.phone, countryCode),
     city: input.city,
     state: input.state,
     type: input.type,
@@ -110,9 +120,10 @@ function toData(input: ContactInput) {
 }
 
 export async function createContact(actorId: string, input: ContactInput, req: Request) {
+  const countryCode = await defaultCountryCode()
   try {
     return await prisma.$transaction(async (tx) => {
-      const contact = await tx.contact.create({ data: toData(input) })
+      const contact = await tx.contact.create({ data: toData(input, countryCode) })
       await writeAudit(
         { action: 'contact.create', userId: actorId, entity: 'Contact', entityId: contact.id, meta: { email: contact.email }, req },
         tx
@@ -126,9 +137,10 @@ export async function createContact(actorId: string, input: ContactInput, req: R
 }
 
 export async function updateContact(actorId: string, id: string, input: ContactInput, req: Request) {
+  const countryCode = await defaultCountryCode()
   try {
     return await prisma.$transaction(async (tx) => {
-      const contact = await tx.contact.update({ where: { id }, data: toData(input) })
+      const contact = await tx.contact.update({ where: { id }, data: toData(input, countryCode) })
       await writeAudit({ action: 'contact.update', userId: actorId, entity: 'Contact', entityId: id, req }, tx)
       return contact
     })

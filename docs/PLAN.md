@@ -346,6 +346,7 @@ docs/RUNBOOK.md · docs/DELIVERABILITY.md                                     [b
 | 6 | ~~Events, tokenized RSVP pages, form schema, responses dashboard, .ics, exports~~ — **done** (+ a no-JavaScript public page, per-token/per-IP rate limiting, manual waitlist promotion) | 4 d |
 | 7 | ~~Follow-up sequences~~ — **done** (+ stop sweeps, a hard follow-up ceiling, per-step hidden campaigns, a QA harness with a negative control) | 2 d |
 | 8 | ~~Reports dashboard, IMAP bounce poller, Docker Compose + Vercel deploy docs~~ — **done** (+ a signed Message-ID for bounce correlation, a forgery-resistant suppression rule, a deployment runbook and a deliverability checklist) | 3 d |
+| 9 | ~~WhatsApp marketing: E.164 phone normalisation, Meta template sync **and** submission, WhatsApp campaigns with their own claim-based queue and dispatcher, a signed status webhook, STOP opt-out~~ — **done** (+ a parameter-mapping editor, blank-parameter risk quantified on the preview, delivery/read receipts that keep arriving after the queue empties) | 4 d |
 
 Ready-to-paste session prompts for each phase, with the model to use, are in
 [PHASE-PROMPTS.md](PHASE-PROMPTS.md).
@@ -918,8 +919,156 @@ coming up from scratch remain unverified.**
 
 ---
 
+## 9j. Decisions taken while building phase 9 (WhatsApp)
+
+The brief was "it is mail only; I have the Meta WhatsApp API — add a WhatsApp marketing
+module". The four choices that shaped everything else were taken up front: a **parallel
+module** rather than a channel column, the **full send pipeline** rather than one-off
+sends, **+91** as the default country code, and **template creation** at Meta as well as
+template sync.
+
+WhatsApp is not email with a different transport, and most of what follows is the
+consequences of three facts about it:
+
+1. **You cannot write the message.** A marketing message must use a template Meta has
+   approved, addressed by `(name, language)`, with **positional** parameters `{{1}}…{{n}}`.
+   Meta renders the copy from its own store; the app sends only the parameters.
+2. **Every message is billed and lands on a phone.** There is no "it went to spam, no
+   harm done". Messaging somebody who replied STOP is what gets a number's quality rating
+   cut, its tier reduced, and eventually the account restricted.
+3. **Nothing is delivered synchronously.** The API answers with a `wamid` meaning
+   *accepted*. Delivered, read and failed all arrive later, over a webhook, out of order,
+   and more than once.
+
+### Why separate `wa_*` tables and not a `channel` column
+
+| Decision | Why |
+|---|---|
+| **New `WaTemplate` / `WaCampaign` / `WaMessage` / `WaStatusEvent` / `WaOptOut` / `WaInboundMessage` tables, and a `lib/whatsapp` dispatcher mirroring `lib/sending`.** | The email queue's invariants — `@@unique([campaignId, contactId])`, the claim-based `UPDATE … LIMIT n`, the suppression join — are the most load-bearing code in the app and they are correct. A `channel` column would have put every WhatsApp-shaped exception (a `wamid` instead of a Message-ID, four delivery states instead of two, a phone instead of an address, a template that cannot be edited) inside those queries. The duplication is real and deliberate: two ~600-line dispatchers that each stay simple, rather than one that is conditional throughout. |
+| **`Contact`, `ContactList`, `SendCounter`, `AuditLog` and RBAC are shared.** | A contact is a person, not a channel, and the whole point of a parallel module is that the same list can be invited by email and by WhatsApp. The send counters share one table with distinct scopes (`wa-hour`, `wa-day`), so the rate-limit ledger reads the same way for both channels. |
+| **`Contact.phoneE164` is a new column, derived on every write path, and is NOT unique.** | Normalisation has to happen once, at write time, or the audience query cannot use an index — matching "+91 98765 43210" against an opt-out list at send time is not something to do in SQL per row. It is not unique because two family members genuinely share a number, and a unique index would make a CSV import fail on real data. Derived in `createContact`, `updateContact` and `runImport`, with `scripts/backfill-phones.ts` for rows that predate the column. |
+| **`normalisePhone` returns `null` rather than a guess.** | A number it cannot parse is dropped from the audience and shown on the preview as "no usable mobile number". The alternative — assuming a 9-digit number is Indian and prefixing 91 — sends a real, billed message to a stranger. `COUNTRY_RULES` encodes the length and leading-digit rules for 91, 1, 971 and 44; everything else must arrive already in E.164. |
+
+### The parameter mapping, which is the module's real work
+
+A WhatsApp template's copy belongs to Meta. What InviteFlow contributes is the answer to
+"what goes in `{{1}}`?" — stored as `WaTemplate.paramMap`, an ordered array of merge
+expressions in the **same vocabulary the email templates use**, so one contact record
+drives both channels and there is one lookup implementation, not two. The positional
+parameters are rendered by wrapping each expression in `{{ }}` and calling the existing
+`lib/templates/render.ts` in text mode.
+
+| Decision | Why |
+|---|---|
+| **A sync never overwrites `paramMap`.** It resizes it when the placeholder count changed at Meta and reports that as `remapped`. | The mapping is the only part of a template this app owns. A sync that reset it would silently un-personalise a campaign, and the sync runs on a button anybody with `whatsapp.write` can press. |
+| **An empty parameter is treated as a hard error everywhere.** The preview quantifies it per field (`blankRisks`: "412 of 3,100 contacts have no city"), the dispatcher marks the row `FAILED` without calling the API, and the editor warns on any expression with no `\| fallback`. | Meta's error 132000 rejects an empty parameter outright. Without a fallback, `contact.name` is not "a slightly worse message" — it is a message that does not send, for every contact whose name is blank. This is knowable before launch rather than at 2,000 messages in, so it is checked before launch. |
+| **`sanitiseParam` collapses every whitespace run to one space and caps the length.** | Newlines, tabs and four consecutive spaces are rejected by the API, and a pasted spreadsheet cell is full of all three. |
+| **A quoted expression is a literal.** | `"everyone"` in a paramMap is a constant for every recipient. It avoids a second column in the schema for "is this a tag or a value", and a literal is never blank and never an unknown tag. |
+| **Copy is locked in the editor once Meta has the template.** | Editing it locally after approval would make the screen disagree with what recipients actually receive. The mapping stays editable; changing wording means a new template. |
+
+### Delivery receipts: idempotent by construction
+
+| Decision | Why |
+|---|---|
+| **`WaStatusEvent` is `@@unique([wamid, status])`, and `WaMessage.status` only moves forward** (`canAdvance`, with `FAILED`/`SKIPPED` ranked above `READ`). | Meta retries a webhook until it gets a 200 and promises no ordering. Both halves are needed: the unique key makes a replayed payload a no-op, and the forward-only rule stops a late `delivered` from undoing a `read`. A failure outranks a read so a late failure is never lost. |
+| **An unsigned callback is refused, not accepted.** `X-Hub-Signature-256` is verified with `timingSafeEqual` over the **raw** body; a missing app secret answers 503 rather than skipping the check. | The webhook is a public, unauthenticated write surface that moves campaign state. "Accept anything when not configured" would make it a stranger's write surface — the same reasoning as the phase 8 bounce HMAC. |
+| **A `read` implies delivery, backfilled by a guarded `updateMany(… deliveredAt: null)`.** | Receipts can be dropped or arrive out of order; a message cannot be read without having been delivered, so the inference is safe. The guard means an earlier real `delivered` timestamp is never overwritten with a later one. |
+| **The campaign screen keeps polling after the campaign is complete**, more slowly, while accepted messages still outnumber delivered + read. | The queue empties in minutes; receipts arrive for hours. A screen that stopped at "completed" would show 0% delivered on a campaign that had in fact reached everybody. |
+| **Read is labelled as a floor, not a total**, in the UI. | It only arrives when the recipient has read receipts switched on. Presenting it as an open rate would be a number that is wrong by an unknown amount. |
+
+### Opt-out: the one thing worth being strict about
+
+| Decision | Why |
+|---|---|
+| **The opt-out list is checked when the audience is resolved AND again as each message is claimed.** | A campaign to 10,000 people takes hours. Somebody who replies STOP at message 300 must be dropped from the remaining 9,700, not merely from the next campaign. |
+| **A reply is an opt-out only when the WHOLE message matches a keyword**, allowing a small set of filler words around it. | A substring match makes "non-stop flights to Dubai" an opt-out and loses a contact silently. Requiring the whole message, with `please`/`pls`/`kindly`/`karo`/`mat` and friends allowed around it, matches "please STOP" and "band karo" without matching "we will stop by your office tomorrow". `matchesOptOutKeyword` is pure and tested in both directions. |
+| **Error 131026 (not a WhatsApp user) auto-creates an `UNDELIVERABLE` opt-out.** | The same logic as bounce suppression: retrying a number that is not on WhatsApp costs money and achieves nothing. |
+| **Removing a `STOP_REPLY` opt-out needs `?force=true`, and the dialog says plainly what it means.** | This is the one action in the module that can get the account restricted. It is deliberately uncomfortable. |
+| **Clearing the keyword setting switches automatic opt-out off** rather than falling back to a built-in list. | A silent built-in list is a rule an admin cannot see or change. If the setting is empty, that is the admin's decision and the UI says so. |
+
+### Throttle, caps and failure classification
+
+| Decision | Why |
+|---|---|
+| **Hourly and daily caps are global settings and are NOT overridable per campaign** (the delay is). | They exist to protect the number's quality rating, which is shared by every campaign. A per-campaign override would let one send spend another's budget. |
+| **The daily cap is this app's limit, under Meta's messaging tier, which the Settings panel reads and displays.** | Meta enforces its own ceiling on unique recipients per rolling 24 hours and simply rejects the overflow — queueing past it produces failures, not a wait. |
+| **Quiet hours reuse the email channel's DST-correct implementation** (`inQuietHours` now takes a config object). | Two copies of timezone arithmetic is two places to get it wrong. |
+| **Failures are classified into retryable / fatal / undeliverable / per-user-limit by Meta's numeric code**, with an HTTP-shape fallback and **retry as the default for anything unrecognised**. | Abandoning a message on an error nobody has seen before loses a send that might have worked; retrying costs a backoff. Code 190 (expired token) is fatal and stops the chunk rather than marking 9,000 rows failed one at a time. `httpStatus: 0` is this app's marker for a transport failure — nothing reached Meta, so the message is still sendable. |
+| **Per-user marketing limit (131049 / 471) marks the row `SKIPPED`, not `FAILED`.** | It is Meta throttling that recipient, not a problem with the data. Recording it as a failure would make a clean campaign look broken. |
+| **Test mode defaults to ON.** | A WhatsApp message is billed and arrives on a real handset. The safe default is the one that cannot embarrass anybody. |
+| **The shared worker takes the minimum of the two channels' next-wake times.** | The email queue's long waits would otherwise starve the WhatsApp queue in the same process. |
+
+### What phase 9 deliberately does not do
+
+- **No free-form (non-template) messages**, not even inside the 24-hour customer-service
+  window that the API allows. It is a marketing module; a reply inbox is a different
+  product and would need an agent UI to be worth anything.
+- **`WaInboundMessage` records inbound messages but nothing answers them.** They exist so
+  a STOP can be evidenced and so the data is there if a reply inbox is ever built.
+- **No media upload to Meta.** A media header takes a public https URL that Meta fetches
+  itself, which is one fewer credential path and one fewer thing to expire.
+- **Template categories are whatever Meta decides.** Meta recategorises on submission and
+  bills by its own decision; the editor says so rather than pretending the local value is
+  authoritative.
+- **No WhatsApp data in the phase 8 reports dashboard.** The live campaign screen carries
+  the per-campaign figures; cross-channel reporting is a reporting change, not a sending
+  one, and mixing an open rate with a read receipt in one table would invite exactly the
+  comparison that is not valid.
+
+---
+
+## 9k. Decisions taken while simplifying the flow (post phase 9)
+
+Goal: someone who has never seen the software can send a campaign unaided.
+
+- **One wizard, `/send`**: Who (pick or upload a list) -> What (ready-made
+  design + simple editor) -> Review and send. It orchestrates the existing
+  services (`createTemplate`/`createCampaign`, `buildPreview`,
+  `launchCampaign`); there is no second send path, so audience resolution,
+  suppression and throttling are unchanged.
+- **Designs, not HTML**: `lib/send/designs.ts` renders Invitation,
+  Announcement and Plain letter to HTML and text. User text is escaped and
+  `{{ }}` defused; only `[name]`, `[organisation]`, `[city]` become merge tags,
+  each with a fallback. The unsubscribe link cannot be removed.
+- **Hidden technical controls**: delay, batch size, From/Reply-To overrides and
+  events keep safe defaults. The old campaign form and template editor remain
+  under Send as advanced screens.
+- **Confirmation**: the typed-count gate became a plain confirm dialog. The
+  server still re-resolves the audience and refuses if `confirmCount` differs.
+- **Practice mode** is test mode, worded for non-technical users.
+- **Navigation**: five items (Home, Send, People, Results, Settings), sub-links
+  only for the active group, filtered by RBAC. Settings shows essentials first
+  with the rest under "Advanced".
+- **Guided setup** at `/setup` (settings.manage); Home has a getting-started
+  checklist driven by `lib/setup.ts`.
+- Wizard state lives in sessionStorage behind a hydration gate.
+- WhatsApp stays a separate section under Send (not unified).
+
 ## 10. Open items
 
+- **The phase 9 migration has not been applied to a live database.** `prisma/migrations/
+  20261211120000_phase9_whatsapp/migration.sql` was hand-written because MariaDB was not
+  running on the dev box at the time (`P1001`), and `migrate diff --from-migrations`
+  needs a shadow database (`P1013`). It *is* verified against the schema offline:
+  `prisma migrate diff --from-empty --to-schema-datamodel` produces all seven `wa_*`
+  `CREATE TABLE` statements byte-identically, the same `contacts.phone_e164` column and
+  index, and the same twelve foreign keys with the same referential actions. What has not
+  happened is execution — run `npm run db:migrate` (dev) or `db:deploy` against a real
+  database, then `npm run contacts:backfill-phones -- --dry-run`.
+- **Nothing in the WhatsApp module has been tested against the real Graph API.** Template
+  sync, template submission, the send call and the webhook are written to the documented
+  shapes and are unit-tested where they are pure, but no credential has been exercised.
+  Start with Settings → WhatsApp → **Check connection** (reads the number's record, sends
+  nothing), then one `hello_world` send to your own handset, then a two-contact campaign
+  in test mode.
+- **The webhook has not been subscribed**, so no delivery or read receipt has ever been
+  received. §9j's idempotency rules are reasoned, not observed.
+- **WhatsApp is absent from the reports dashboard** — deliberate for now (§9j), but the
+  first person to ask "how did that campaign do?" six months later will want it.
+- **Opt-out is per channel.** An email unsubscribe does not stop WhatsApp and a STOP does
+  not stop email. That is defensible — they are separate consents — but it is a decision
+  nobody has made explicitly, and a contact who asks to be left alone entirely has to be
+  removed twice.
 - **The live bounce corpus is incomplete.** Four real messages went to dead addresses at
   Google, Microsoft, Yahoo and a no-MX domain; at the time of writing the relay had not
   yet returned a report (§9i). Run `npx tsx scripts/qa/phase8-check.ts --live-only --save`

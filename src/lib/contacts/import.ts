@@ -25,6 +25,7 @@ import { normaliseEmail } from '@/lib/utils'
 import { hasIdentity, identityKeyFor } from '@/lib/contacts/identity'
 import { normaliseHeaders, openStoredFile, readRows, type ImportFormat } from '@/lib/contacts/file-reader'
 import { rememberMapping } from '@/lib/contacts/mapping'
+import { contactPhoneE164, defaultCountryCode } from '@/lib/whatsapp/contact-phone'
 import { deleteFile } from '@/utils/upload'
 import {
   CONTACT_FIELD_KEYS,
@@ -171,6 +172,9 @@ interface RunOptions {
 export async function runImport({ batch, mapping, dryRun, listId, report }: RunOptions): Promise<ImportReport> {
   const started = Date.now()
   const format = batch.format as ImportFormat
+  // Resolved once for the whole run, not per row: a 21,000-row file would
+  // otherwise make 21,000 settings lookups to learn the same two digits.
+  const countryCode = await defaultCountryCode()
   const seen = new Set<string>() // emails, and "k:"+identityKey for email-less rows
   let headers: string[] | null = null
   let rowNumber = 0
@@ -258,6 +262,9 @@ export async function runImport({ batch, mapping, dryRun, listId, report }: RunO
               name: c.fields.name ?? null,
               organisation: c.fields.organisation ?? null,
               phone: c.fields.phone ?? null,
+              // Derived, exactly as the contact form derives it, so an
+              // imported row is reachable on WhatsApp without a second pass.
+              phoneE164: contactPhoneE164(c.fields.phone ?? null, countryCode),
               city: c.fields.city ?? null,
               state: c.fields.state ?? null,
               type: c.fields.type ?? null,

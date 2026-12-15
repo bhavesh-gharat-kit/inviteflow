@@ -16,7 +16,7 @@ import { prisma } from '@/lib/prisma'
 
 export type SettingType = 'string' | 'int' | 'bool' | 'csv'
 
-export type SettingGroup = 'app' | 'smtp' | 'send' | 'bounce' | 'org' | 'auth'
+export type SettingGroup = 'app' | 'smtp' | 'send' | 'bounce' | 'whatsapp' | 'wasend' | 'org' | 'auth'
 
 /** Heading for each group on the settings screen (the type forces a new group to be named here). */
 export const SETTING_GROUP_LABELS: Record<SettingGroup, string> = {
@@ -24,6 +24,8 @@ export const SETTING_GROUP_LABELS: Record<SettingGroup, string> = {
   smtp: 'SMTP & sender',
   send: 'Sending & throttle',
   bounce: 'Bounce handling (IMAP)',
+  whatsapp: 'WhatsApp Cloud API',
+  wasend: 'WhatsApp sending & throttle',
   org: 'Organisation & branding',
   auth: 'Sign-in security',
 }
@@ -251,6 +253,145 @@ export const SETTING_SPECS = {
     group: 'bounce',
     label: 'Messages per poll',
     help: 'Bounds one pass so a serverless invocation finishes inside its time budget. The cursor means the rest are read on the next run.',
+  },
+
+  // ─── WhatsApp Cloud API credentials (phase 9) ──────────────────────────────
+  // Four values from Meta, none of them interchangeable:
+  //   phone number id    the sender. NOT the phone number itself.
+  //   WABA id            the account the TEMPLATES live under.
+  //   access token       a permanent System User token, not a 24-hour one.
+  //   app secret         signs the webhook. Without it the webhook is refused.
+  waEnabled: {
+    type: 'bool',
+    env: 'WA_ENABLED',
+    default: 'false', // fail safe: nothing reaches Meta until this is turned on
+    group: 'whatsapp',
+    label: 'WhatsApp enabled',
+    help: 'Off means WhatsApp campaigns cannot be launched and the runners skip the WhatsApp queue entirely. Turn it on once the credentials below are right and a test send has arrived.',
+  },
+  waPhoneNumberId: {
+    type: 'string',
+    env: 'WA_PHONE_NUMBER_ID',
+    default: '',
+    group: 'whatsapp',
+    label: 'Phone number ID',
+    help: 'The numeric ID of the sending number in WhatsApp Manager — not the phone number. Every send is POSTed to /{this}/messages.',
+  },
+  waBusinessAccountId: {
+    type: 'string',
+    env: 'WA_BUSINESS_ACCOUNT_ID',
+    default: '',
+    group: 'whatsapp',
+    label: 'WhatsApp Business Account (WABA) ID',
+    help: 'Templates belong to the WABA, not to the phone number. Needed to sync templates and to submit new ones for approval.',
+  },
+  waAccessToken: {
+    type: 'string',
+    env: 'WA_ACCESS_TOKEN',
+    default: '',
+    secret: true,
+    group: 'whatsapp',
+    label: 'Access token',
+    help: 'A permanent System User token with whatsapp_business_messaging and whatsapp_business_management. A token from the Graph API Explorer expires in hours and will stop a campaign mid-send.',
+  },
+  waAppSecret: {
+    type: 'string',
+    env: 'WA_APP_SECRET',
+    default: '',
+    secret: true,
+    group: 'whatsapp',
+    label: 'App secret',
+    help: 'Meta signs every webhook with this (X-Hub-Signature-256). Delivery receipts and STOP replies are REFUSED while it is unset — an unsigned webhook is anonymous input that can opt people out and fake delivery.',
+  },
+  waWebhookVerifyToken: {
+    type: 'string',
+    env: 'WA_WEBHOOK_VERIFY_TOKEN',
+    default: '',
+    secret: true,
+    group: 'whatsapp',
+    label: 'Webhook verify token',
+    help: 'Any long random string. Paste the same value into Meta when subscribing the callback URL; it is only used for the one-time GET handshake.',
+  },
+  waApiVersion: {
+    type: 'string',
+    env: 'WA_API_VERSION',
+    default: 'v23.0',
+    group: 'whatsapp',
+    label: 'Graph API version',
+    help: 'Pinned on purpose: Meta deprecates versions on a schedule, and a silent upgrade is how a working sender breaks. Change it deliberately after reading the changelog.',
+  },
+  waDefaultCountryCode: {
+    type: 'string',
+    env: 'WA_DEFAULT_COUNTRY_CODE',
+    default: '91',
+    group: 'whatsapp',
+    label: 'Default country code',
+    help: 'Digits only, no +. A stored number with no country code (a bare 10-digit Indian mobile) is read as belonging to this country. A number that already carries a country code is left alone.',
+  },
+
+  // ─── WhatsApp send safety + throttle ───────────────────────────────────────
+  waTestMode: {
+    type: 'bool',
+    env: 'WA_TEST_MODE',
+    default: 'true', // fail safe, exactly as sendTestMode is
+    group: 'wasend',
+    label: 'Test mode',
+    help: 'On: WhatsApp campaigns deliver only to the test numbers below, never the real audience.',
+  },
+  waTestNumbers: {
+    type: 'csv',
+    env: 'WA_TEST_NUMBERS',
+    default: '',
+    group: 'wasend',
+    label: 'Test numbers',
+    help: 'E.164, comma separated (+919876543210). In test mode every message in a campaign goes to the first of these.',
+  },
+  waDelayMs: {
+    type: 'int', min: 0, max: 600000,
+    env: 'WA_DELAY_MS',
+    default: '1200',
+    group: 'wasend',
+    label: 'Delay between messages (ms)',
+    help: 'The Cloud API will take far more than this, but marketing bursts are what move a number from GREEN to RED. A second or so between messages costs nothing and reads as human.',
+  },
+  waMaxPerHour: {
+    type: 'int', min: 1, max: 1000000,
+    env: 'WA_MAX_PER_HOUR',
+    default: '1000',
+    group: 'wasend',
+    label: 'Max messages per hour',
+  },
+  waMaxPerDay: {
+    type: 'int', min: 1, max: 10000000,
+    env: 'WA_MAX_PER_DAY',
+    default: '1000',
+    group: 'wasend',
+    label: 'Max messages per day',
+    help: 'Must stay under the WABA messaging limit for this number (1,000 / 10,000 / 100,000 unique recipients per 24 hours, depending on tier). Exceeding it does not queue — Meta rejects the sends outright.',
+  },
+  waMaxAttempts: {
+    type: 'int', min: 1, max: 10,
+    env: 'WA_MAX_ATTEMPTS',
+    default: '3',
+    group: 'wasend',
+    label: 'Attempts before giving up',
+    help: 'Only retryable failures are retried: a rate limit, a 5xx, a dropped connection. "Not a WhatsApp user" and a rejected template are permanent and fail on the first attempt.',
+  },
+  waQuietHours: {
+    type: 'string',
+    env: 'WA_QUIET_HOURS',
+    default: '21-9',
+    group: 'wasend',
+    label: 'Quiet hours',
+    help: 'Local-time window when nothing is sent, as startHour-endHour. Wider than the email window by default: a marketing message buzzes a phone at 22:30, and that is what gets a number blocked. Enter "off" to disable.',
+  },
+  waOptOutKeywords: {
+    type: 'csv',
+    env: 'WA_OPT_OUT_KEYWORDS',
+    default: 'stop,unsubscribe,opt out,optout,remove me,band karo,bandh karo',
+    group: 'wasend',
+    label: 'Opt-out keywords',
+    help: 'An inbound message whose text is one of these (case and punctuation ignored) adds that number to the WhatsApp opt-out list immediately. Keep the English and the local-language forms: people type what they actually say.',
   },
 
   // ─── Organisation / email branding ─────────────────────────────────────────
